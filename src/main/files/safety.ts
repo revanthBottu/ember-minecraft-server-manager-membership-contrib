@@ -1,15 +1,15 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsp } from 'node:fs';
-import { pipeline } from 'node:stream/promises';
+import { finished, pipeline } from 'node:stream/promises';
 import { Transform, Readable, Writable } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import yauzl from 'yauzl';
 import yazl from 'yazl';
 
 const forbidden = /[\x00-\x1f<>:"|?*]/;
 const reserved = /^(con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i;
-const crcTable = Uint32Array.from({ length: 256 }, (_, index) => { let value = index; for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1; return value >>> 0; });
 
 /** Validate portable paths, including Windows device names and alternate data streams. */
 export function validateRelative(relative: string): string[] {
@@ -53,6 +53,17 @@ export interface ExtractOptions {
 export async function extractZip(archive: string, destination: string, options: ExtractOptions = {}): Promise<void> {
   await fsp.mkdir(destination, { recursive: true });
   await safePath(destination, '');
+  await readZip(archive, destination, options);
+}
+
+/** Exercise the restore reader and every entry's CRC without writing another copy of the server. */
+export async function verifyBackupZip(file: string): Promise<void> {
+  const info = await fsp.lstat(file);
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error('The backup archive must be a regular file.');
+  await readZip(file, undefined, { maxBytes: 128 * 1024 ** 3, maxEntries: 1_000_000 });
+}
+
+async function readZip(archive: string, destination: string | undefined, options: ExtractOptions): Promise<void> {
   const maxBytes = options.maxBytes ?? 8 * 1024 ** 3;
   const maxEntries = options.maxEntries ?? 100_000;
   const prefix = options.stripPrefix ? `${validateRelative(options.stripPrefix).join('/')}/` : '';
@@ -63,11 +74,13 @@ export async function extractZip(archive: string, destination: string, options: 
   let count = 0, declared = 0, actual = 0;
   const names = new Map<string, { name: string; digest?: string }>();
   const fileNames = new Set<string>();
+  const parents = new Set<string>();
   await new Promise<void>((resolve, reject) => {
     let finished = false;
     const fail = (error: unknown) => { if (finished) return; finished = true; zip.close(); reject(error); };
     zip.on('error', fail);
-    zip.on('end', () => { if (!finished) { finished = true; resolve(); } });
+    // Wait for yauzl to release the file before publishing or moving it on Windows.
+    zip.once('close', () => { if (!finished) { finished = true; resolve(); } });
     zip.on('entry', (entry: yauzl.Entry) => {
       void (async () => {
         const normalized = validateRelative(entry.fileName).join('/').toLowerCase();
@@ -79,6 +92,17 @@ export async function extractZip(archive: string, destination: string, options: 
         if (++count > maxEntries) throw new Error('Archive contains too many files.');
         declared += entry.uncompressedSize;
         if (declared > maxBytes || entry.uncompressedSize > 2 * 1024 ** 3) throw new Error('Archive exceeds extraction size limits.');
+        if (!modpack) {
+          // A file cannot also be an implicit directory, in either entry order.
+          if (!directory && parents.has(normalized)) throw new Error('Archive contains conflicting file and directory paths.');
+          for (let end = normalized.lastIndexOf('/'); end > 0; end = normalized.lastIndexOf('/', end - 1)) {
+            const parent = normalized.slice(0, end);
+            if (parents.has(parent)) break;
+            const existing = names.get(parent);
+            if (existing && !existing.name.endsWith('/')) throw new Error('Archive contains conflicting file and directory paths.');
+            parents.add(parent);
+          }
+        }
         const previous = names.get(normalized);
         if (previous) {
           if (modpack && directory && previous.name === entry.fileName) { zip.readEntry(); return; }
@@ -93,39 +117,45 @@ export async function extractZip(archive: string, destination: string, options: 
         if (prefix && !entry.fileName.startsWith(prefix)) { zip.readEntry(); return; }
         const relative = prefix ? entry.fileName.slice(prefix.length) : entry.fileName;
         if (!relative) { zip.readEntry(); return; }
-        const target = await safePath(destination, relative);
-        if (directory) { await fsp.mkdir(target, { recursive: true }); zip.readEntry(); return; }
-        if (!previous) await fsp.mkdir(path.dirname(target), { recursive: true });
-        await safePath(destination, relative);
+        const target = destination === undefined ? undefined : await safePath(destination, relative);
+        if (directory) {
+          if (target) await fsp.mkdir(target, { recursive: true });
+          zip.readEntry(); return;
+        }
+        if (target && destination && !previous) {
+          await fsp.mkdir(path.dirname(target), { recursive: true });
+          await safePath(destination, relative);
+        }
         const source = await new Promise<fs.ReadStream>((res, rej) => zip.openReadStream(entry, (error, stream) => error || !stream ? rej(error ?? new Error('ZIP entry missing.')) : res(stream as fs.ReadStream)));
-        let entryBytes = 0, crc = 0xffffffff;
+        let entryBytes = 0, crc = 0;
         const hash = modpack ? createHash('sha256') : undefined;
         const limiter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
           entryBytes += chunk.length; actual += chunk.length;
           if (entryBytes > entry.uncompressedSize || actual > maxBytes) return callback(new Error('Archive data exceeds declared extraction limits.'));
-          for (const byte of chunk) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+          crc = crc32(chunk, crc);
           hash?.update(chunk);
           callback(null, chunk);
         } });
-        const temporary = `${target}.ember-${randomUUID()}.tmp`;
+        const temporary = target && !previous ? `${target}.ember-${randomUUID()}.tmp` : undefined;
         try {
           // Always decompress and verify aliases, including CRC and both byte
           // budgets. Never overwrite the first file or create a second spelling.
-          const output = previous ? new Writable({ write(_chunk, _encoding, callback) { callback(); } }) : fs.createWriteStream(temporary, { flags: 'wx' });
+          const output = temporary ? fs.createWriteStream(temporary, { flags: 'wx' }) : new Writable({ write(_chunk, _encoding, callback) { callback(); } });
           await pipeline(source, limiter, output);
-          if (((crc ^ 0xffffffff) >>> 0) !== entry.crc32) throw new Error('Archive entry CRC integrity check failed.');
+          if (entryBytes !== entry.uncompressedSize || crc !== entry.crc32) throw new Error('Archive entry CRC integrity check failed.');
           const digest = hash?.digest('hex');
           if (previous) {
             if (previous.digest !== digest) throw new Error('Archive contains conflicting duplicate paths.');
-          } else {
+          } else if (temporary && target) {
             await fsp.rename(temporary, target);
             if (digest) names.get(normalized)!.digest = digest;
           }
-        } finally { if (!previous) await fsp.rm(temporary, { force: true }).catch(() => {}); }
+        } finally { if (temporary) await fsp.rm(temporary, { force: true }).catch(() => {}); }
         zip.readEntry();
       })().catch(fail);
     });
-    zip.readEntry();
+    if (zip.entryCount > maxEntries) fail(new Error('Archive contains too many files.'));
+    else zip.readEntry();
   });
 }
 
@@ -146,22 +176,59 @@ export async function zipDirectory(root: string, destination: string, exclude: (
   if (!relativeDestination.startsWith(`..${path.sep}`) && relativeDestination !== '..' && !path.isAbsolute(relativeDestination)) throw new Error('Archive destination must be outside its source directory.');
   await safePath(root, '');
   await fsp.mkdir(path.dirname(destination), { recursive: true });
+  await safePath(path.dirname(destination), path.basename(destination));
   const zip = new yazl.ZipFile();
+  const stream = zip.outputStream as Readable;
   const output = fs.createWriteStream(destination, { flags: 'wx' });
-  const complete = pipeline(zip.outputStream, output);
-  // Attach immediately so filesystem traversal failures never leave an unhandled rejection.
-  complete.catch(() => {});
+  let created = false, failure: Error | undefined, input: fs.ReadStream | undefined;
+  output.once('open', () => { created = true; });
+  // yazl reports errors on the ZipFile itself, separately from its output.
+  // A failed destination must also release a backpressured source file.
+  const fail = (error: Error) => {
+    if (failure) return;
+    failure = error;
+    input?.destroy(error);
+    stream.destroy(error);
+  };
+  zip.on('error', fail);
+  const complete = pipeline(stream, output);
+  complete.catch(fail);
   const walk = async (relative: string) => {
     for (const entry of await fsp.readdir(await safePath(root, relative), { withFileTypes: true })) {
+      if (failure) throw failure;
       const child = relative ? `${relative}/${entry.name}` : entry.name;
       if (exclude(child)) continue;
       if (entry.isSymbolicLink()) throw new Error(`Cannot back up a symbolic link: ${child}`);
       const absolute = await safePath(root, child);
       if (entry.isDirectory()) { zip.addEmptyDirectory(child); await walk(child); }
-      else if (entry.isFile()) zip.addFile(absolute, child, { compress: true });
-      else throw new Error(`Unsupported filesystem object: ${child}`);
+      else if (entry.isFile()) {
+        // Keep ownership of one input at a time. addFile() opens files later,
+        // beyond the lifetime of the walk and out of reach on write failure.
+        const handle = await fsp.open(absolute, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+        try {
+          const info = await handle.stat();
+          if (!info.isFile()) throw new Error(`Backup source is no longer a regular file: ${child}`);
+          if (failure) throw failure;
+          input = handle.createReadStream();
+          zip.addReadStream(input, child, { size: info.size, mtime: info.mtime, mode: info.mode });
+          await finished(input, { cleanup: true });
+        } finally {
+          input?.destroy();
+          input = undefined;
+          await handle.close();
+        }
+      } else throw new Error(`Unsupported filesystem object: ${child}`);
     }
   };
-  try { await walk(''); zip.end(); await complete; }
-  catch (error) { output.destroy(); (zip.outputStream as Readable).destroy(); await complete.catch(() => {}); await fsp.rm(destination, { force: true }); throw error; }
+  try {
+    await walk('');
+    if (failure) throw failure;
+    zip.end();
+    await complete;
+  } catch (error) {
+    fail(error as Error);
+    await complete.catch(() => {});
+    if (created) await fsp.rm(destination, { force: true }).catch(() => {});
+    throw failure;
+  }
 }

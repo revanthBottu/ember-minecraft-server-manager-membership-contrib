@@ -44,6 +44,7 @@ import {
   extractZip,
   safePath,
   validateRelative,
+  verifyBackupZip,
   zipDirectory,
 } from "./files/safety";
 import { scanMods } from "./compatibility/metadata";
@@ -104,6 +105,9 @@ export class AppService {
   private scheduler?: ReturnType<typeof setInterval>;
   private closing = false;
   private scheduling = false;
+  private scheduleAgain = false;
+  private localRetryAt = new Map<string, number>();
+  private driveProgress = new Map<string, { bytes: number; total: number }>();
   private forcedDriveBackups = new Set<string>();
   private driveGeneration = 0;
   private uploadingBackups = new Set<string>();
@@ -957,10 +961,13 @@ export class AppService {
     return backup;
   }
   private async scheduledBackups() {
+    const captured = new Map<string, BackupRecord | Error>();
     const hours = this.settings().backupIntervalHours;
-    if (!hours || this.closing) return;
+    if (!hours || this.closing) return captured;
     for (const server of this.store.servers()) {
+      if (this.closing) break;
       if (
+        (this.localRetryAt.get(server.id) ?? 0) > Date.now() ||
         this.active.has(server.id) ||
         this.locks.has(server.id) ||
         !["running", "stopped", "awaiting-eula"].includes(server.status)
@@ -972,23 +979,28 @@ export class AppService {
       if (last && Date.now() - Date.parse(last.createdAt) < hours * 3600_000)
         continue;
       try {
-        await this.locked(server.id, () =>
-          this.backup(this.backupServer(server.id), "Scheduled backup", "scheduled"),
-        );
-        const old = this.store
-          .backups(server.id)
-          .filter((b) => b.reason === "scheduled")
-          .slice(this.settings().backupRetention);
-        for (const b of old) {
-          await fs.rm(
-            await safePath(
-              path.join(this.root, "backups"),
-              relative(path.join(this.root, "backups"), b.path),
-            ),
-          );
-          this.store.remove("backup", b.id);
-        }
+        await this.locked(server.id, async () => {
+          const fresh = await this.backup(this.backupServer(server.id), "Scheduled backup", "scheduled");
+          this.localRetryAt.delete(server.id);
+          captured.set(server.id, fresh);
+          const pending = this.store.get<DriveBackupState>('drive-state', server.id)?.backupId;
+          const old = this.store.backups(server.id)
+            .filter(b => b.reason === 'scheduled' && b.id !== fresh.id)
+            .slice(Math.max(0, this.settings().backupRetention - 1));
+          for (const b of old) {
+            if (b.id === pending && !b.drive && !b.driveSync && !b.driveExpiredAt) continue;
+            try {
+              const root = path.join(this.root, 'backups');
+              await fs.rm(await safePath(root, relative(root, b.path)), { force:true });
+              this.store.remove("backup", b.id);
+            } catch (error) {
+              this.activity('Local backup cleanup deferred', (error as Error).message, server.id);
+            }
+          }
+        });
       } catch (error) {
+        captured.set(server.id, error instanceof Error ? error : new Error('Scheduled backup failed.'));
+        this.localRetryAt.set(server.id, Date.now() + 5 * 60_000);
         this.activity(
           "Scheduled backup could not run",
           (error as Error).message,
@@ -996,9 +1008,11 @@ export class AppService {
         );
       }
     }
+    return captured;
   }
   private driveStatus(): DriveStatus {
-    const backups=this.store.all<DriveBackupState>('drive-state');
+    const backups=this.store.all<DriveBackupState>('drive-state').map(state=>
+      state.status==='uploading' && state.backupId ? {...state,...this.driveProgress.get(state.backupId)} : state);
     if(this.settings().googleDriveMode==='api')return{...this.drive.status(),mode:'api',backups};
     const folder=this.store.get<DriveFolderIdentity>('drive-folder','selected');
     return{mode:'desktop',configured:!!folder,connected:!!folder&&!this.driveFolderError,connecting:false,error:this.driveFolderError,
@@ -1028,41 +1042,84 @@ export class AppService {
     if(this.active.has(id)||['starting','stopping','installing'].includes(server.status))throw new Error('Wait for the current server operation to finish before creating a snapshot.');
     return server;
   }
-  private queueSchedules() {
-    if(this.closing||this.scheduling)return;
+  private queueSchedules(requested = false) {
+    if(this.closing)return;
+    if(this.scheduling) {
+      if(requested) this.scheduleAgain = true;
+      return;
+    }
     this.scheduling=true;
-    const task=(async()=>{await this.scheduledBackups();await this.scheduledDriveBackups();})()
-      .catch(error=>{if(!this.closing)this.activity('Scheduled backup needs attention',(error as Error).message);})
-      .finally(()=>{this.scheduling=false;this.pending.delete(task);});
+    const task=(async()=>{
+      const generation=this.driveGeneration;
+      const captured=await this.scheduledBackups();
+      // One snapshot per timer cycle. Never reuse a capture across account changes.
+      if(!this.closing && generation===this.driveGeneration) await this.scheduledDriveBackups(captured);
+    })().catch(error=>{
+      if(this.closing)return;
+      // A full or unavailable volume can prevent saving the failure itself.
+      try { this.activity('Scheduled backup needs attention',(error as Error).message); }
+      catch { console.warn('Ember could not persist the backup status. Check available disk space.'); }
+    }).finally(()=>{
+      this.scheduling=false;
+      this.pending.delete(task);
+      if (this.scheduleAgain) {this.scheduleAgain=false;this.queueSchedules();}
+    });
     this.pending.add(task);
   }
   private saveDriveState(state: DriveBackupState) {this.store.put('drive-state',state.serverId,state);}
   private retireDriveCopies(serverId: string, removed: string[], kind: 'drive-receipt'|'drive-api-receipt') {
     for (const id of removed) {
       const backup = this.store.get<BackupRecord>('backup', id);
-      if (backup?.serverId === serverId && backup.reason === 'cloud') {
+      if (backup?.serverId === serverId && (backup.reason === 'cloud' || backup.reason === 'scheduled')) {
         this.store.put('backup', id, { ...backup, driveSync: undefined, drive: undefined,
           driveExpiredAt: new Date().toISOString() } satisfies BackupRecord);
       }
       this.store.remove(kind, id);
     }
   }
-  private async scheduledDriveBackups() {
+  private async pendingDriveArchive(serverId: string, id?: string):Promise<BackupRecord | undefined> {
+    const pending=id && this.store.get<BackupRecord>('backup',id);
+    if(!pending || pending.serverId!==serverId || !['cloud','scheduled'].includes(pending.reason) ||
+      pending.drive || pending.driveSync || pending.driveExpiredAt) return;
+    const root=path.join(this.root,'backups');
+    const archive=await safePath(root,relative(root,pending.path));
+    try {
+      // An interrupted transfer may have been waiting for hours. Verify the original
+      // archive again before it can displace a known-good Drive copy.
+      const info=await fs.lstat(archive);
+      if(!info.isFile() || info.size!==pending.size) throw new Error('The local backup size changed.');
+      await verifyBackupZip(archive);
+      return pending;
+    } catch (error) {
+      const code=(error as NodeJS.ErrnoException).code;
+      if(code && code!=='ENOENT' && !code.startsWith('Z_'))throw error;
+      this.activity('Backup needs a fresh copy','The pending archive is missing or no longer passes verification. Ember will take a new snapshot.',serverId);
+    }
+  }
+  private async scheduledDriveBackups(captured = new Map<string, BackupRecord | Error>()) {
+    if(!this.settings().googleDriveBackupEnabled&&!this.forcedDriveBackups.size)return;
     if(this.settings().googleDriveMode==='desktop')await this.refreshDriveDesktop();
     if(this.closing||!this.driveStatus().connected||this.driveStatus().connecting)return;
     const settings=this.settings(),generation=this.driveGeneration;
-    const current=()=>!this.closing&&generation===this.driveGeneration&&this.driveStatus().connected&&!this.driveStatus().connecting;
-    if(!settings.googleDriveBackupEnabled&&!this.forcedDriveBackups.size)return;
+    const current=()=>{
+      if(this.closing||generation!==this.driveGeneration)return false;
+      const status=this.driveStatus();
+      return status.connected && !status.connecting;
+    };
+    const checkDestination=()=>{
+      if(!current())throw new Error('Google Drive became unavailable. The local backup was kept for retry.');
+    };
     for(const initial of this.store.servers()) {
       if(!current())break;
       if(!this.store.get('server',initial.id))continue;
       const forced=this.forcedDriveBackups.has(initial.id);
-      if(!settings.googleDriveBackupEnabled&&!forced)continue;
+      if(!this.settings().googleDriveBackupEnabled&&!forced)continue;
       const prior=this.store.get<DriveBackupState>('drive-state',initial.id)??{serverId:initial.id,status:'idle' as const};
       const last= settings.googleDriveMode==='desktop'?prior.lastCopiedAt:prior.lastUploadedAt;
       const due=last?Date.parse(last)+settings.googleDriveBackupIntervalMinutes*60_000:0;
-      if(!forced&&(due>Date.now()||(prior.retryAt&&Date.parse(prior.retryAt)>Date.now()))){
-        if(due&&prior.nextDueAt!==new Date(due).toISOString())this.saveDriveState({...prior,nextDueAt:new Date(due).toISOString()});
+      const next=prior.status==='failed' ? (prior.retryAt ? Date.parse(prior.retryAt) : 0) : due;
+      if(!forced&&next>Date.now()){
+        if(prior.nextDueAt!==new Date(next).toISOString())this.saveDriveState({...prior,nextDueAt:new Date(next).toISOString()});
         continue;
       }
       if(this.active.has(initial.id)||this.locks.has(initial.id)||['starting','stopping','installing'].includes(initial.status)) {
@@ -1075,22 +1132,32 @@ export class AppService {
       try {
         const backup=await this.locked(initial.id,async()=>{
           const server=this.backupServer(initial.id);
-          const pending=state.backupId?this.store.get<BackupRecord>('backup',state.backupId):undefined;
-          if(pending&&pending.serverId===server.id&&pending.reason==='cloud'&&!pending.drive&&!pending.driveSync&&!pending.driveExpiredAt&&await exists(pending.path))return pending;
+          const pending=await this.pendingDriveArchive(server.id,state.backupId);
+          if(pending)return pending;
+          if(!current())throw new Error('Drive destination changed while preparing the backup.');
+          const local=captured.get(server.id);
+          if(local instanceof Error)throw local;
+          if(local && this.store.get('backup',local.id))return local;
           return this.backup(server,'Google Drive backup','cloud');
         });
-        if(!current())break;
-        state={...state,status:'uploading',destination:settings.googleDriveMode,backupId:backup.id,bytes:0,total:backup.size,snapshot:backup.snapshot};this.saveDriveState(state);
+        state={...state,status:'uploading',destination:settings.googleDriveMode,backupId:backup.id,bytes:0,total:backup.size,snapshot:backup.snapshot};
+        checkDestination();
+        this.saveDriveState(state);
         uploadId=backup.id;this.uploadingBackups.add(uploadId);
         let lastProgress=0;
         const progress=(bytes:number,total:number)=>{
-          if(current()&&(Date.now()-lastProgress>500||bytes===total)){lastProgress=Date.now();state={...state,bytes,total};this.saveDriveState(state);}
+          if((Date.now()-lastProgress>500||bytes===total)&&this.uploadingBackups.has(backup.id)&&current()){
+            lastProgress=Date.now();
+            // The resume point is the verified ZIP. Byte counts are only for display.
+            this.driveProgress.set(backup.id,{bytes,total});
+          }
         };
         const archive=await safePath(path.join(this.root,'backups'),relative(path.join(this.root,'backups'),backup.path));
+        checkDestination();
         if(settings.googleDriveMode==='desktop'){
           const folder=this.store.get<DriveFolderIdentity>('drive-folder','selected');if(!folder)throw new Error('Choose your Google Drive folder before backing up.');
           const copied=await this.driveFolder.copy({source:archive,backupId:backup.id,serverId:initial.id,folder},progress,this.folderAbort.signal);
-          if(!current())break;
+          checkDestination();
           const time=new Date().toISOString();
           const completed:BackupRecord={...backup,driveSync:{path:copied.path,sha256:copied.sha256,copiedAt:time}};
           this.store.put('backup',backup.id,completed);
@@ -1098,10 +1165,10 @@ export class AppService {
           try {
             const receipts=this.store.all<DriveFolderReceipt>('drive-receipt').filter(r=>r.serverId===initial.id);
             const removed=await this.driveFolder.prune(folder,initial.id,receipts,this.folderAbort.signal,backup.id);
-            if(!current())break;
+            if(this.closing||generation!==this.driveGeneration)break;
             this.retireDriveCopies(initial.id,removed,'drive-receipt');
           } catch (error) {
-            if(!current())break;
+            if(this.closing||generation!==this.driveGeneration)break;
             state.retentionWarning='Backup copied. Cleanup of older Drive backups will retry after the next copy. '+(error as Error).message;
             this.activity('Drive cleanup deferred',state.retentionWarning,initial.id);
           }
@@ -1109,7 +1176,7 @@ export class AppService {
           this.activity('Backup copied to Google Drive folder',`${initial.name}: local copy checksum verified. Google Drive for desktop manages cloud sync.`,initial.id);
         }else{
           const uploaded=await this.drive.upload({path:archive,id:backup.id,serverId:initial.id,serverName:initial.name,createdAt:backup.createdAt},progress);
-          if(!current())break;
+          checkDestination();
           const time=new Date().toISOString();
           this.store.put('backup',backup.id,{...backup,drive:{fileId:uploaded.id,webViewLink:uploaded.webViewLink!,uploadedAt:time}} satisfies BackupRecord);
           if(uploaded.md5Checksum&&uploaded.parents?.length===1) {
@@ -1118,10 +1185,10 @@ export class AppService {
             this.store.put('drive-api-receipt',backup.id,receipt);
             try {
               const removed=await this.drive.prune(receipt,this.store.all<DriveApiReceipt>('drive-api-receipt'));
-              if(!current())break;
+              if(this.closing||generation!==this.driveGeneration)break;
               this.retireDriveCopies(initial.id,removed,'drive-api-receipt');
             } catch(error) {
-              if(!current())break;
+              if(this.closing||generation!==this.driveGeneration)break;
               state.retentionWarning='Backup uploaded. Cleanup of older Drive backups will retry after the next upload. '+(error as Error).message;
               this.activity('Drive cleanup deferred',state.retentionWarning,initial.id);
             }
@@ -1141,7 +1208,9 @@ export class AppService {
         this.forcedDriveBackups.delete(initial.id);
         this.saveDriveState({...state,status:'failed',error:this.closing?'Backup transfer interrupted by application shutdown. Local backup retained.':(error as Error).message,retryAt:new Date(Date.now()+5*60_000).toISOString()});
         if(!this.closing)this.activity('Google Drive backup will retry',(error as Error).message,initial.id);
-      } finally {if(uploadId)this.uploadingBackups.delete(uploadId);}
+      } finally {
+        if(uploadId){this.uploadingBackups.delete(uploadId);this.driveProgress.delete(uploadId);}
+      }
     }
   }
   private fileProtected(relativePath: string) {
@@ -1464,7 +1533,7 @@ export class AppService {
         this.store.put('settings','app',{...this.settings(),googleDriveMode:'desktop'});
         this.driveFolderError=undefined;this.resetDriveStates();
         this.activity('Google Drive folder selected','Backups will be copied here on your timer. Google Drive for desktop manages cloud sync.');
-        this.queueSchedules();result=this.driveStatus();break;
+        this.queueSchedules(true);result=this.driveStatus();break;
       }
       case "drive.desktop.openFolder": {
         const folder=this.store.get<DriveFolderIdentity>('drive-folder','selected');if(!folder)throw new Error('Choose a Google Drive folder first.');
@@ -1496,7 +1565,7 @@ export class AppService {
         await this.drive.connect();
         this.resetDriveStates();
         this.activity('Google Drive connected','Automatic backups use your configured interval while Ember is open.');
-        this.queueSchedules();result=this.driveStatus();break;
+        this.queueSchedules(true);result=this.driveStatus();break;
       case "drive.disconnect":
         this.driveSelection++;
         this.cancelDriveWork();
@@ -1509,12 +1578,15 @@ export class AppService {
         if(!this.driveStatus().connected)throw new Error(this.driveFolderError||'Connect Google Drive in Settings first.');
         if(this.driveStatus().connecting)throw new Error('Finish Google sign-in before starting a backup.');
         const servers=p.serverId?[this.store.server(p.serverId)]:this.store.servers();
+        let requested=false;
         for(const server of servers){
           const prior=this.store.get<DriveBackupState>('drive-state',server.id);
-          if(this.scheduling&&prior&&['creating','uploading'].includes(prior.status))continue;
-          this.forcedDriveBackups.add(server.id);this.saveDriveState({...prior,serverId:server.id,status:'idle',retryAt:undefined,error:undefined,nextDueAt:new Date().toISOString()});
+          if(this.scheduling && (this.forcedDriveBackups.has(server.id) || prior&&['creating','uploading'].includes(prior.status)))continue;
+          requested=true;
+          this.forcedDriveBackups.add(server.id);this.saveDriveState({...prior,serverId:server.id,status:'waiting',retryAt:undefined,error:undefined,nextDueAt:new Date().toISOString()});
         }
-        this.queueSchedules();result=this.driveStatus();break;
+        if(requested)this.queueSchedules(true);
+        result=this.driveStatus();break;
       }
       case "app.installJava":
         result = await this.java.ensure(p.major);

@@ -190,6 +190,7 @@ export class ProcessManager implements RuntimeService {
       let finished = false;
       const finish = (error?: Error, text?: string) => {
         if (finished) return; finished = true; clearTimeout(timeout); running.listeners.delete(listener);
+        running.process.removeListener('close', onExit);
         if (error) reject(error); else resolve(text!);
       };
       const listener = (text: string, sequence: number) => {
@@ -197,13 +198,19 @@ export class ProcessManager implements RuntimeService {
         try { this.assertSnapshotChild(running, allowShutdown); } catch (error) { finish(error as Error); return; }
         // Minecraft's timestamp/thread/logger prefix is transport framing. Player chat,
         // plugin text and echoed commands remain in the body and cannot match exact replies.
-        const body = text.replace(/^(?:\[[^\]\r\n]+\]\s*)+:\s*/, '');
+        const framing = /^(?:\[[^\]\r\n]+\]\s*)+:\s*/.exec(text)?.[0] ?? '';
+        const message = text.slice(framing.length);
+        // Vanilla 26.4 wraps command feedback in "System chat: ". Unwrap only
+        // the server thread's log envelope, never a player or plugin message.
+        const body = /\[Server thread\/INFO\]/i.test(framing)
+          ? message.replace(/^System chat:\s+/i, '') : message;
         if (success.test(body)) finish(undefined, body);
         else if (!/^(?:<|\[|>)/.test(body) && /Unknown (?:or incomplete )?command|Unknown argument|(?:unexpected|unknown) error occurred|(?:Failed|Could not|Couldn't) to save|command (?:is (?:not supported|disabled)|has been disabled)/i.test(body)) finish(new Error(`Server rejected ${command}: ${body}`));
       };
+      const onExit = () => finish(new Error(`Server exited before confirming ${command}.`));
       const timeout = setTimeout(() => finish(new Error(`Live backup could not confirm ${command} within ${this.snapshotCommandTimeoutMs / 1000} seconds.`)), this.snapshotCommandTimeoutMs);
       running.listeners.add(listener);
-      void running.exit.then(() => finish(new Error(`Server exited before confirming ${command}.`)));
+      running.process.once('close', onExit);
       running.process.stdin.write(`${command}\n`, error => { if (error) finish(new Error(`Could not send ${command}: ${error.message}`)); });
       this.log(running.server.id, `> ${command} [live backup]`);
     });
@@ -239,7 +246,13 @@ export class ProcessManager implements RuntimeService {
     this.assertSnapshotChild(running);
     const record = { version: 1, serverId: running.server.id, pid: running.process.pid, started: running.started, createdAt: new Date().toISOString(), restoreSaving: true };
     const handle = await fs.open(marker, 'wx');
-    try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
+    try {
+      try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
+    } catch (error) {
+      // No command has been sent. A partial marker would block every later attempt.
+      await fs.rm(marker, { force: true }).catch(() => {});
+      throw error;
+    }
     let restoreSaving = false, result!: T, failure: unknown;
     const warnings = ['Minecraft world saving was coordinated, but player, advancement, statistics and arbitrary mod or plugin files may still change. This is not an atomic whole-server snapshot.'];
     try {

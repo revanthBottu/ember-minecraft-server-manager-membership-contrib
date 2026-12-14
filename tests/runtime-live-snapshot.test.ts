@@ -25,7 +25,7 @@ async function fixture(options: { kind?: ServerRecord['kind']; version?: string;
   await fs.writeFile(file, `const net=require('node:net'),fs=require('node:fs'),readline=require('node:readline');
 const v=n=>{const a=[];do{let b=n&127;n>>>=7;a.push(n?b|128:b);}while(n);return Buffer.from(a);};
 const server=net.createServer(socket=>socket.once('data',()=>{const json=Buffer.from(JSON.stringify({version:{name:'Live snapshot fixture',protocol:767},players:{online:0,max:20}}));const body=Buffer.concat([Buffer.from([0]),v(json.length),json]);socket.end(Buffer.concat([v(body.length),body]));}));
-const say=text=>console.log('[Server thread/INFO]: '+text);
+const say=text=>console.log(${options.version==='26.4' ? "'[11:47:01] [Server thread/INFO]: System chat: '" : "'[Server thread/INFO]: '"}+text);
 let saving=${!options.alreadyOff},missingOn=${!!options.missingOn};
 server.listen(${port},'127.0.0.1',()=>{say('Automatic saving is now disabled');say('Saved the game');say('Done (0.1s)!');});
 readline.createInterface({input:process.stdin}).on('line',command=>{
@@ -46,6 +46,38 @@ else say('Received '+command);
 const commands = (server: ServerRecord) => fs.readFile(path.join(server.directory, 'commands.txt'), 'utf8');
 
 describe('live save lease', () => {
+  it('recognizes Vanilla 26.4 system feedback and removes command listeners after repeated snapshots', async () => {
+    const server = await fixture({version:'26.4'});
+    const count = child!.listenerCount('close');
+    for (let i = 0; i < 6; i++) {
+      await runtime!.withLiveSnapshot(server, async mode => expect(mode).toBe('live-save'));
+      expect(child!.listenerCount('close')).toBe(count);
+    }
+    expect(await commands(server)).toBe('save-off\nsave-all flush\nsave-on\n'.repeat(6));
+    await expect(fs.stat(path.join(server.directory, SNAPSHOT_RECOVERY_FILE))).rejects.toThrow();
+  });
+  it('does not accept player messages or plugin echoes inside 26.4 system feedback',async()=>{
+    const server=await fixture({version:'26.4',chatFlush:true});
+    const capture=vi.fn();
+    await expect(runtime!.withLiveSnapshot(server,capture)).rejects.toThrow(/could not confirm save-all flush/);
+    expect(capture).not.toHaveBeenCalled();
+    expect(await commands(server)).toBe('save-off\nsave-all flush\nsave-on\n');
+  });
+  it('removes an incomplete recovery marker on a disk failure before save-off and permits a later backup',async()=>{
+    const server=await fixture();
+    const marker=path.join(server.directory,SNAPSHOT_RECOVERY_FILE);
+    const open=fs.open.bind(fs);
+    let first=true;
+    vi.spyOn(fs,'open').mockImplementation(async (...args: Parameters<typeof fs.open>)=>{
+      const handle=await open(...args);
+      if (args[0]===marker && first) {first=false;handle.sync=async()=>{throw new Error('Disk full');};}
+      return handle;
+    });
+    await expect(runtime!.withLiveSnapshot(server,async()=>{})).rejects.toThrow('Disk full');
+    await expect(fs.stat(marker)).rejects.toMatchObject({code:'ENOENT'});
+    await runtime!.withLiveSnapshot(server,async()=>{});
+    expect(await commands(server)).toBe('save-off\nsave-all flush\nsave-on\n');
+  });
   it('stages a restorable world after fresh save acknowledgements while the same process stays online', async () => {
     const server = await fixture(); const pid = child!.pid;
     const manager = new BackupManager({ root, runtime });
@@ -196,6 +228,22 @@ describe('stable file staging', () => {
     });
     await expect(captureStableDirectory(source, target)).rejects.toThrow(/three attempts/); expect(changes).toBe(3);
     await expect(fs.stat(path.join(target, 'level.dat'))).rejects.toThrow();
+  });
+  it('allows a legacy region file to finish delayed writes without accepting the changing bytes',async()=>{
+    const source=path.join(root,'source'),target=path.join(root,'target');
+    await fs.mkdir(path.join(source,'region'),{recursive:true});
+    const file=path.join(source,'region','r.-1.0.mca');
+    await fs.writeFile(file,'before');
+    const open=fs.open.bind(fs);let changes=0;
+    vi.spyOn(fs,'open').mockImplementation(async(...args:Parameters<typeof fs.open>)=>{
+      if(args[0]===file && changes<3)await fs.appendFile(file,String(++changes));
+      return open(...args);
+    });
+    const warnings:string[]=[];
+    await captureStableDirectory(source,target,warnings);
+    expect(changes).toBe(3);
+    expect(warnings.join(' ')).toContain('retried successfully');
+    expect(await fs.readFile(path.join(target,'region','r.-1.0.mca'),'utf8')).toBe('before123');
   });
   it('excludes live locks, pending transactions, recovery marker and actively written logs', async () => {
     const source = path.join(root, 'source'), target = path.join(root, 'target'); await fs.mkdir(source);

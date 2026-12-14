@@ -1,5 +1,14 @@
 ﻿# Test evidence
 
+## 0.3.1 live backups on Windows x64, December 14, 2026
+
+- TypeScript, renderer build and Electron build passed. Local Vitest ran **839 passing tests** in 47 files and skipped the hosted-only clipboard check. All **8 Playwright Electron tests** passed, including display of the new local restore point after a Drive folder copy.
+- Reproduced missed save confirmations in Vanilla 26.4. Ember now recognizes the server thread's system chat prefix for save replies. Tests reject player chat and stale replies. The first Vanilla 1.12.2 run encountered a changing region file after save confirmation. A bounded retry for region writes passed the repeat and the full matrix.
+- `tests/live-backup-runtimes.ts` passed **5 of 5** backup and restore cases on Vanilla 26.4, 1.21.1 and 1.12.2, OptiSup [Server] on Fabric 1.21.1 and Folia 26.3. Each source stayed online while a restored copy started separately. Folia used the per-file fallback. Active files can still represent different instants.
+- `tests/live-drive-rolling.ts` made five manual copies and a sixth on a real five-minute timer on Vanilla 1.21.1. All **244** status probes succeeded with the same process. The isolated folder held the latest five ZIPs, local retention held one, and the newest ZIP contained the sixth revision and world data. This run did not test remote Google synchronization.
+- Regression coverage includes overlapping timers, failed and interrupted transfers, a changed ZIP, temporary locks, archive read/write errors, a full disk and recovery of automatic saves.
+- The packaged app passed 53 checks and the portable executable passed 36. The playit.gg setup test verified the official download, browser handoff, reopening and cancellation without approving an account. The NSIS install and uninstall flow remains untested.
+
 ## 0.3.0 reusable playit.gg tunnels on Windows x64, December 14, 2026
 
 - TypeScript, renderer build and Electron build passed. All **798 Vitest tests in 45 files** and **8 Playwright Electron tests** passed.

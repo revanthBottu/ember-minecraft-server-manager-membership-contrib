@@ -303,6 +303,7 @@ test('Drive folder UI copies an isolated backup and reports sync pending without
   const row=backups.locator('.drive-backup-row').filter({hasText:server.name});
   await row.getByRole('button',{name:'Back up',exact:true}).click();
   await expect(row).toContainText('Copied / sync pending',{timeout:30000});
+  await expect(page.locator('.backup-list .backup-row').filter({hasText:'Google Drive backup'}).first()).toContainText('Drive copy');
   await expect(row).toContainText('Last copied');await expect(row).not.toContainText('Last uploaded');
   await expect(backups).toContainText('Automatic backups paused');
   await expect(row).not.toContainText('Next:');

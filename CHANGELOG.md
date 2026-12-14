@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 - 2026-12-14
+
+- Recognize Minecraft 26.4 save confirmations and retry brief file locks or changing region files on older worlds. Restore automatic saving before compressing or copying a live backup.
+- Stream verification of ZIP contents to reduce disk use. Discard incomplete output after read errors or a full disk.
+- Share one snapshot when local and Drive schedules coincide. Recheck interrupted transfers and keep local copies available for retry.
+- Simplify backup controls, refresh the local restore list when Drive finishes and show when a copy still needs to sync.
+
 ## 0.3.0 - 2026-12-14
 
 - Choose a specific available playit.gg address, automatic selection or private play at startup. Edit the local game port in the same dialog.

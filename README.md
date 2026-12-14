@@ -8,12 +8,12 @@ A Windows desktop app for creating and managing **Minecraft Java Edition servers
 
 ## Download and get started
 
-Download **0.3.0** for **Windows x64**. The [live test matrix](docs/MODPACK_TESTS.md) lists the exact Modrinth and CurseForge releases tested during development of 0.1.2.
+Download **0.3.1** for **Windows x64**. The [live test matrix](docs/MODPACK_TESTS.md) lists the exact Modrinth and CurseForge releases tested during development of 0.1.2.
 
 | Download | Use |
 | --- | --- |
-| [Ember Setup 0.3.0](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.3.0/Ember-Setup-0.3.0-x64.exe) | Install Ember for your Windows user |
-| [Ember Portable 0.3.0](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.3.0/Ember-Portable-0.3.0-x64.exe) | Run directly and keep your settings between launches |
+| [Ember Setup 0.3.1](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.3.1/Ember-Setup-0.3.1-x64.exe) | Install Ember for your Windows user |
+| [Ember Portable 0.3.1](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.3.1/Ember-Portable-0.3.1-x64.exe) | Run directly and keep your settings between launches |
 
 This is an early, unsigned release. Windows may show an unknown-publisher warning. The production executable and portable launcher have smoke-test evidence; the NSIS install/uninstall workflow has not yet been verified in an isolated Windows environment. See [test results](TEST_RESULTS.md).
 
@@ -55,7 +55,7 @@ Servers bind to `127.0.0.1` by default. LAN access requires deliberately changin
 
 The playit.gg agent connects as soon as you approve Ember and reconnects whenever Ember opens. Look for **Agent online** in Settings, even when all Minecraft servers are stopped. The agent stays connected while Ember is open. Each game still needs its own sharing switch and a successful start before it can accept players.
 
-If the browser says **Agent is offline** after approving 0.2.0, close the old app and open 0.3.0. Ember will reuse the saved approval. If approval is still pending, choose **Reopen browser**. If sharing fails, check email verification and available agent and tunnel slots on playit.gg, then choose **Retry connection**. Ember uses a dedicated agent. Leave existing standalone agents and their secrets separate.
+If the browser says **Agent is offline** after approving 0.2.0, close the old app and open 0.3.1. Ember will reuse the saved approval. If approval is still pending, choose **Reopen browser**. If sharing fails, check email verification and available agent and tunnel slots on playit.gg, then choose **Retry connection**. Ember uses a dedicated agent. Leave existing standalone agents and their secrets separate.
 
 ## Delete or recover a server
 
@@ -67,7 +67,11 @@ Earlier backups and Drive copies remain available. To recover a deleted server, 
 
 ## Connect CurseForge
 
-Modrinth works without an API key. To use CurseForge, enter **your own CurseForge API key** in **Settings > Connected catalogs**. Ember encrypts the saved key locally. **No CurseForge key is bundled with the source or downloads.**
+Modrinth works without an API key. CurseForge requires your own authorized key.
+
+1. If you need a key, check eligibility and follow the third-party application link in [CurseForge’s Getting Started guide](https://docs.curseforge.com/rest-api/).
+2. Once approved, paste your key into **Settings → Connected catalogs → CurseForge API key**.
+3. Choose **Save changes** and check for **Key configured**. Ember encrypts the key locally. No key is bundled with the source or downloads. Keep it out of screenshots and bug reports.
 
 Some provider files prohibit automated downloads or lack an authorized server release. Ember reports those restrictions instead of bypassing them.
 
@@ -78,6 +82,8 @@ Some provider files prohibit automated downloads or lack an authorized server re
 3. Set the automatic backup interval and save. It defaults to **60 minutes**, accepts **5–43,200 minutes**, and includes every server while Ember is open.
 
 Ember keeps the **latest five verified Drive copies per server** in `Ember Backups/<server ID>/`. A new copy has to pass verification before an older one can be removed. Ember leaves unrelated files, modified ZIPs and older copies without a verifiable Ember record alone. If cleanup fails, the app shows a warning and retries after the next copy. Local backup retention is independent.
+
+When both timers are due together, Ember can use a single local backup for the Drive copy. If the destination is temporarily unavailable, Ember keeps the local ZIP and checks its integrity before retrying. Keep enough free space for the staged files and the finished ZIP. Verification reads the ZIP directly.
 
 Google Drive for desktop handles synchronization. **Copied / sync pending** confirms the local handoff. Check Google's app for upload status. Choose a folder that Google Drive already syncs. No Google Cloud project, API key or OAuth JSON is needed.
 

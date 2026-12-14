@@ -21,6 +21,7 @@ async function main() {
   const acceptance = await consent();
   const found = await discoverInstalledServers(['.local/install-live', '.local/live-pack-matrix', '.local/live-catalog-mods']);
   const selectors = [
+    (s: ServerRecord) => s.kind === 'vanilla' && s.minecraftVersion === '26.4' && !s.modpackName,
     (s: ServerRecord) => s.kind === 'vanilla' && s.minecraftVersion === '1.21.1' && !s.modpackName,
     (s: ServerRecord) => s.kind === 'vanilla' && s.minecraftVersion === '1.12.2' && !s.modpackName,
     (s: ServerRecord) => /OptiSup/i.test(s.modpackName || ''),

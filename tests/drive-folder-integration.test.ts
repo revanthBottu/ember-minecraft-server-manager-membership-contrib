@@ -67,6 +67,19 @@ describe('credential-free Drive desktop handoff integration',()=>{
     expect(service.drive.connect).not.toHaveBeenCalled();expect(service.drive.upload).not.toHaveBeenCalled();expect(store.backups()).toHaveLength(0);
   });
 
+  it('copies a combined local schedule and Drive backup from one snapshot and records a verified receipt', async()=>{
+    await connect();
+    store.put('settings','app',{...store.settings(profile),backupIntervalHours:1,googleDriveBackupEnabled:true});
+    const create=vi.spyOn(service.backups,'create');
+    const copied=await copy();
+    expect(copied.status).toBe('sync-pending');
+    expect(create).toHaveBeenCalledOnce();
+    const [backup]=store.backups(server.id);
+    expect(backup).toMatchObject({reason:'scheduled',id:copied.backupId});
+    expect(store.get('drive-receipt',backup.id)).toMatchObject({serverId:server.id,backupId:backup.id,bytes:backup.size});
+    expect(await fs.readFile(backup.path)).toEqual(await fs.readFile(copied.copyPath!));
+    expect(store.backups(server.id)).toHaveLength(1);
+  });
   it('copies a real restorable ZIP and reports only locally verified Pending sync',async()=>{
     const configured=await connect();
     expect(configured).toMatchObject({mode:'desktop',configured:true,connected:true,desktop:{installed:false,running:false,folder:destination,recognized:false}});

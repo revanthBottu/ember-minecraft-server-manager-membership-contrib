@@ -18,7 +18,7 @@ export interface DriveFolderCopyResult { path: string; sha256: string; bytes: nu
 export interface DriveFolderReceipt extends DriveFolderCopyResult { backupId: string; serverId: string; createdAt: string; }
 export const DRIVE_FOLDER_RETENTION = 5;
 export function driveFolderReceipt(backup: BackupRecord): DriveFolderReceipt | undefined {
-  if (!backup.driveSync || backup.reason !== 'cloud') return undefined;
+  if (!backup.driveSync || (backup.reason !== 'cloud' && backup.reason !== 'scheduled')) return undefined;
   return { backupId: backup.id, serverId: backup.serverId, path: backup.driveSync.path,
     sha256: backup.driveSync.sha256, createdAt: backup.createdAt, bytes: backup.size };
 }

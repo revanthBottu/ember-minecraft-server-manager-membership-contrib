@@ -137,4 +137,109 @@ describe('automatic per-server Google Drive backups',()=>{
   it('uses the same snapshot path for local automatic backups',async()=>{
     await server('one');settings({backupIntervalHours:1});await localTick();expect(store.backups()[0].reason).toBe('scheduled');await localTick();expect(store.backups()).toHaveLength(1);
   });
+  it('shares one scheduled ZIP when both timers are due and keeps it through a failed upload',async()=>{
+    await server('one');settings({backupIntervalHours:1,backupRetention:1});
+    const create=vi.spyOn(service.backups,'create');
+    vi.mocked(service.drive.upload).mockRejectedValueOnce(new Error('offline'));
+    await service.invoke('drive.backupNow',{});
+    await vi.waitFor(()=>expect(state('one')?.status).toBe('failed'));
+    expect(create).toHaveBeenCalledTimes(1);
+    const first=store.backups('one')[0];
+    expect(first.reason).toBe('scheduled');
+    expect(state('one').backupId).toBe(first.id);
+    store.put('backup',first.id,{...first,createdAt:new Date(0).toISOString()});
+    await localTick();
+    expect(store.backups('one')).toHaveLength(2);
+    await fs.access(first.path);
+    await service.invoke('drive.backupNow',{});
+    await vi.waitFor(()=>expect(state('one')?.status).toBe('complete'));
+    expect(state('one').backupId).toBe(first.id);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+  it('does not attempt two captures after a disk failure or hammer the server on the next timer tick',async()=>{
+    await server('one');settings({backupIntervalHours:1});
+    const create=vi.spyOn(service.backups,'create').mockRejectedValue(new Error('Not enough disk space.'));
+    await service.invoke('drive.backupNow',{});
+    await vi.waitFor(()=>expect(state('one')?.status).toBe('failed'));
+    await localTick();await tick();
+    expect(create).toHaveBeenCalledOnce();
+    expect(service.drive.upload).not.toHaveBeenCalled();
+  });
+  it('does not upload a damaged pending ZIP or remove it when making a replacement',async()=>{
+    await server('one');
+    vi.mocked(service.drive.upload).mockRejectedValueOnce(new Error('offline'));
+    await tick();
+    const damaged=store.backups()[0];
+    const invalid=Buffer.alloc(damaged.size,1);
+    await fs.writeFile(damaged.path,invalid);
+    store.put('drive-state','one',{...state('one'),retryAt:new Date(0).toISOString()});
+    await tick();
+    expect(state('one').status).toBe('complete');
+    expect(state('one').backupId).not.toBe(damaged.id);
+    expect(vi.mocked(service.drive.upload).mock.calls[1][0].path).not.toBe(damaged.path);
+    expect(await fs.readFile(damaged.path)).toEqual(invalid);
+  });
+  it('respects the retry time after a manual failure even if the regular interval is much longer',async()=>{
+    await server('one');await tick();
+    vi.mocked(service.drive.upload).mockRejectedValueOnce(new Error('offline'));
+    await service.invoke('drive.backupNow',{serverId:'one'});
+    await vi.waitFor(()=>expect(state('one').status).toBe('failed'));
+    const failed=state('one');
+    await tick();expect(service.drive.upload).toHaveBeenCalledTimes(2);
+    store.put('drive-state','one',{...failed,retryAt:new Date(0).toISOString()});
+    await tick();
+    expect(state('one')).toMatchObject({status:'complete',backupId:failed.backupId});
+    expect(service.drive.upload).toHaveBeenCalledTimes(3);
+  });
+  it('picks up a new manual request for a server already passed in the current cycle',async()=>{
+    await server('one');await server('two');settings({googleDriveBackupEnabled:false});
+    const [past,active]=store.servers(),gate=deferred<void>();
+    vi.mocked(service.drive.upload).mockImplementationOnce(async()=>{
+      await gate.promise;
+      return{id:'remote',webViewLink:'https://drive.google.com/file/d/remote/view'};
+    });
+    try {
+      await service.invoke('drive.backupNow',{serverId:active.id});
+      await vi.waitFor(()=>expect(state(active.id)?.status).toBe('uploading'));
+      await service.invoke('drive.backupNow',{serverId:past.id});
+      await service.invoke('drive.backupNow',{serverId:past.id});
+      expect(state(past.id).status).toBe('waiting');
+    }finally{gate.resolve();}
+    await vi.waitFor(()=>expect(state(past.id).status).toBe('complete'),{timeout:5000});
+    expect(service.drive.upload).toHaveBeenCalledTimes(2);
+  });
+  it('clears the creating state when Drive disappears mid-snapshot and reuses the verified file after reconnection',async()=>{
+    await server('one');
+    const create=service.backups.create.bind(service.backups);
+    const snapshots=vi.spyOn(service.backups,'create').mockImplementationOnce(async(...args)=>{
+      const backup=await create(...args);
+      connected=false;
+      return backup;
+    });
+    await tick();
+    expect(state('one')).toMatchObject({status:'failed',backupId:store.backups()[0].id});
+    expect(service.drive.upload).not.toHaveBeenCalled();
+    connected=true;
+    await service.invoke('drive.backupNow',{serverId:'one'});
+    await vi.waitFor(()=>expect(state('one').status).toBe('complete'));
+    expect(snapshots).toHaveBeenCalledOnce();
+    expect(service.drive.upload).toHaveBeenCalledOnce();
+  });
+  it('exposes live transfer progress without exporting SQLite on each progress callback',async()=>{
+    await server('one');
+    const write=vi.spyOn(store,'put');
+    let extraWrites=-1,shown=-1;
+    vi.mocked(service.drive.upload).mockImplementationOnce(async(file,progress)=>{
+      const before=write.mock.calls.length;
+      progress?.(37,100);
+      shown=(await service.invoke('drive.status',undefined)).backups[0].bytes!;
+      progress?.(100,100);
+      extraWrites=write.mock.calls.length-before;
+      return{id:'remote',webViewLink:'https://drive.google.com/file/d/remote/view'};
+    });
+    await tick();
+    expect(shown).toBe(37);
+    expect(extraWrites).toBe(0);
+    expect(state('one').bytes).toBe(store.backups()[0].size);
+  });
 });

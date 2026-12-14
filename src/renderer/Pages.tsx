@@ -53,10 +53,61 @@ export function DownloadsPage() {
     <SectionTitle title={`Transfers${active.length ? ` · ${active.length} active` : ''}`} caption="Downloads use available provider checksums to verify integrity."/>{app.data.downloads.length ? <div className="panel transfer-list">{[...active,...finished].map(d => <div className="transfer-row" key={d.id}><span className={`transfer-icon ${d.status}`}><Download size={20}/></span><div className="transfer-main"><strong>{d.name}</strong><div><span>{bytes(d.bytes)}{d.total ? ` / ${bytes(d.total)}` : ''}</span><span>{d.status === 'downloading' ? `${bytes(d.speed)}/s${d.speed > 0 && d.total > d.bytes ? ` · ${Math.ceil((d.total - d.bytes) / d.speed)}s remaining` : ''}` : titleCase(d.status)}</span></div>{['downloading','paused','queued'].includes(d.status) && <Progress value={d.total ? d.bytes / d.total * 100 : 0}/>} {d.error && <p className="text-red small">{d.error}</p>}</div><div className="transfer-controls">{['downloading','paused'].includes(d.status) && <IconButton label={d.status === 'paused' ? 'Resume download' : 'Pause download'} onClick={() => void app.run(() => invoke('download.action', { id: d.id, action: d.status === 'paused' ? 'resume' : 'pause' }))}>{d.status === 'paused' ? <Play size={17}/> : <Pause size={17}/>}</IconButton>}{['downloading','paused','queued'].includes(d.status) && <IconButton label="Cancel download" onClick={() => void app.run(() => invoke('download.action', { id: d.id, action: 'cancel' }))}><X size={17}/></IconButton>}{d.status === 'complete' && <Check size={20} className="text-green"/>}</div></div>)}</div> : <Empty icon={<Download size={34}/>} title="Nothing in transit." text="Java, server files, loaders, and mods appear here as they download."/>}</>;
 }
 function PackageIcon() { return <Box size={21}/>; }
-export function BackupList({ backups, serverId }: { backups: BackupRecord[]; serverId?: string }) {
-  const app = useApp(); const [busy, setBusy] = useState('');
-  const restore = async (backup: BackupRecord) => { const server = app.data.servers.find(s => s.id === backup.serverId); const serverName = server?.name || backup.serverName; if (!serverName) { app.notify('This backup has no saved server identity and cannot be restored automatically.', true); return; } const message = server ? `Restore “${backup.name}” to ${serverName}? Stop the server first. Ember creates a recovery backup before replacing the current files.` : `Restore the deleted server “${serverName}” from “${backup.name}”? Ember will recreate the server in My Servers and keep this backup.`; if (!await app.confirm(server ? 'Restore this backup?' : 'Restore deleted server?', message, !!server)) return; setBusy(backup.id); await app.run(async () => { await invoke('backup.restore', { id: backup.id, confirmation: serverName }); await app.refresh(); }, 'Backup restored.'); setBusy(''); };
-  return backups.length ? <div className="panel backup-list">{backups.map(b => <div className="backup-row" key={b.id}><span className="backup-icon"><FolderArchive size={23}/></span><div><strong>{b.name}</strong>{!app.data.servers.some(s=>s.id===b.serverId)&&<span className="archived-backup-label">Deleted server</span>}<p>{serverId ? '' : `${app.data.servers.find(s => s.id === b.serverId)?.name || b.serverName || 'Archived server'} · `}{date(b.createdAt)} · {bytes(b.size)}</p><BackupSnapshot snapshot={b.snapshot}/></div><Badge>{titleCase(b.reason)}</Badge><Button busy={busy === b.id} onClick={() => void restore(b)} icon={<RefreshCw size={14}/>}>Restore</Button><IconButton label={`Delete ${b.name}`} onClick={async () => { if (await app.confirm('Delete this backup?', `Permanently remove “${b.name}”? The server's current files will not change.`, true)) await app.run(async () => { await invoke('backup.delete', { id: b.id }); await app.refresh(); }, 'Backup deleted.'); }}><Trash2 size={16}/></IconButton></div>)}</div> : <Empty icon={<FolderArchive size={34}/>} title="Give your world a safety net." text="Create a backup before big changes. Your recovery points will appear here."/>;
+export function BackupList({ backups, serverId, localBusy=false }: { backups: BackupRecord[]; serverId?: string; localBusy?:boolean }) {
+  const app = useApp();
+  const [busy, setBusy] = useState<{id:string;action:'restore'|'delete'}>();
+  const running=(s?:ServerRecord)=>s&&['running','starting','stopping','installing'].includes(s.status);
+  const current=app.data.servers.find(s=>s.id===serverId);
+
+  async function change(backup:BackupRecord,action:'restore'|'delete') {
+    if (busy||localBusy) return;
+    const server=app.data.servers.find(s=>s.id===backup.serverId);
+    const serverName=server?.name||backup.serverName;
+    if(action==='restore'&&!serverName) {
+      app.notify('This backup has no saved server identity and cannot be restored automatically.',true);
+      return;
+    }
+    const remove=action==='delete';
+    const title=remove?'Delete this backup?':server?'Restore this backup?':'Restore deleted server?';
+    const message=remove?'Permanently remove the local copy of “'+backup.name+'”? Your server files will stay in place.'
+      :server?'Restore “'+backup.name+'” to '+serverName+'? Ember will back up the current files before replacing them.'
+      :'Restore the deleted server “'+serverName+'” from “'+backup.name+'”? Ember will recreate it in My Servers and keep this backup.';
+    if(!await app.confirm(title,message,remove||!!server))return;
+    setBusy({id:backup.id,action});
+    try {
+      await app.run(async()=>{
+        if(remove)await invoke('backup.delete',{id:backup.id});
+        else await invoke('backup.restore',{id:backup.id,confirmation:serverName!});
+        await app.refresh();
+      },remove?'Backup deleted.':'Backup restored.');
+    } finally {setBusy(undefined);}
+  }
+
+  if(!backups.length)return <Empty icon={<FolderArchive size={34}/>} title="Give your world a safety net." text="Your local backups will appear here."/>;
+  return <>
+    {running(current)&&<p className="muted small">You can back up while playing. Stop the server before restoring.</p>}
+    <div className="panel backup-list">{backups.map(b=>{
+      const server=app.data.servers.find(s=>s.id===b.serverId);
+      const transferring=app.data.drive.backups.some(state=>state.status==='uploading'&&state.backupId===b.id);
+      const label=b.reason==='cloud'?(b.drive?'Uploaded':b.driveSync?'Drive copy':'Local'):titleCase(b.reason);
+      return <div className="backup-row" key={b.id}>
+        <span className="backup-icon"><FolderArchive size={23}/></span>
+        <div>
+          <strong>{b.name}</strong>
+          {!server&&<span className="archived-backup-label">Deleted server</span>}
+          <p>{!serverId&&(server?.name||b.serverName||'Archived server')+' · '}{date(b.createdAt)} · {bytes(b.size)}</p>
+          <BackupSnapshot snapshot={b.snapshot}/>
+        </div>
+        <Badge>{label}</Badge>
+        <Button busy={busy?.id===b.id&&busy.action==='restore'} disabled={!!busy||localBusy||running(server)}
+          title={running(server)?'Stop the server before restoring.':undefined}
+          onClick={()=>void change(b,'restore')} icon={<RefreshCw size={14}/>}>Restore</Button>
+        <IconButton label={'Delete '+b.name} disabled={!!busy||localBusy||transferring} onClick={()=>void change(b,'delete')}>
+          <Trash2 size={16}/>
+        </IconButton>
+      </div>;
+    })}</div>
+  </>;
 }
 export function BackupsPage() {
   const app = useApp();
@@ -69,13 +120,14 @@ export function BackupsPage() {
   }
   const serverId = activeIds.has(filter) || archived.has(filter) ? filter : '';
   const deleted = archived.has(serverId);
+  const selected = app.data.servers.find(s=>s.id===serverId);
   const backups = app.data.backups.filter(b => !serverId || b.serverId === serverId);
   return <>
-    <PageTitle eyebrow="A WAY BACK, WHEN YOU NEED IT" title="Backups" description="Keep your worlds, configurations, and memories safe."/>
+    <PageTitle eyebrow="SERVER RECOVERY" title="Backups" description="Create and restore local backups or check your Google Drive copies."/>
     <div className="backup-summary">
-      <div><FolderArchive size={23}/><span><strong>{app.data.backups.length}</strong> Recovery points</span></div>
-      <div><HardDrive size={23}/><span><strong>{bytes(app.data.backups.reduce((sum,b) => sum + b.size,0))}</strong> Backup storage</span></div>
-      <div><Clock size={23}/><span><strong>{app.data.settings.backupIntervalHours ? `Every ${app.data.settings.backupIntervalHours}h` : 'Manual'}</strong> Backup schedule</span></div>
+      <div><FolderArchive size={23}/><span><strong>{app.data.backups.length}</strong> Local recovery points</span></div>
+      <div><HardDrive size={23}/><span><strong>{bytes(app.data.backups.reduce((sum,b) => sum + b.size,0))}</strong> Local storage</span></div>
+      <div><Clock size={23}/><span><strong>{app.data.settings.backupIntervalHours ? `Every ${app.data.settings.backupIntervalHours}h` : 'Manual'}</strong> Local schedule</span></div>
     </div>
     <div className="collection-toolbar">
       <select aria-label="Filter backups by server" value={serverId} onChange={e => setFilter(e.target.value)}>
@@ -83,16 +135,16 @@ export function BackupsPage() {
         {app.data.servers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
         {archived.size > 0 && <optgroup label="Deleted servers">{Array.from(archived, ([id, name]) => <option key={id} value={id}>{name} (deleted)</option>)}</optgroup>}
       </select>
-      <Button variant="primary" busy={busy} disabled={!serverId || deleted} icon={<Plus size={16}/>} onClick={async () => {
+      <Button variant="primary" busy={busy} disabled={!selected || ['installing','starting','stopping'].includes(selected.status)} icon={<Plus size={16}/>} onClick={async () => {
         setBusy(true);
         await app.run(async () => { await invoke('backup.create', { serverId }); await app.refresh(); }, 'Backup created.');
         setBusy(false);
       }}>Create backup</Button>
     </div>
-    {!serverId && <p className="muted small">Choose a server above to create a manual backup.</p>}
+    {!serverId && <p className="muted small">Choose a server to create a local backup.</p>}
     {deleted && <p className="muted small">Restore a backup to bring this deleted server back to My Servers.</p>}
-    <BackupList backups={backups} serverId={serverId || undefined}/>
-    {!deleted && <DriveBackupPanel serverId={serverId || undefined}/>}
+    <BackupList localBusy={busy} backups={backups} serverId={serverId || undefined}/>
+    {!deleted && <DriveBackupPanel localBusy={busy} serverId={serverId || undefined}/>}
   </>;
 }
 export function SettingsPage() {
@@ -106,7 +158,7 @@ export function SettingsPage() {
       <section className="panel settings-section"><SectionTitle title="Storage & resources" caption="Everything stays on your machine."/><Field label="Server storage location" help="Changes apply to new servers. Existing server locations remain recorded."><div className="input-action"><input value={settings.storagePath} readOnly/><Button icon={<Folder size={15}/>} onClick={async () => { const path = await app.run(() => invoke('app.pickFile', { type: 'directory' })); if (path) update('storagePath',path); }}>Browse</Button></div></Field><div className="form-grid"><Field label="Default maximum memory"><select value={settings.defaultMemory} onChange={e => update('defaultMemory',Number(e.target.value))}>{[1024,2048,3072,4096,6144,8192,12288,16384].map(m => <option value={m} key={m}>{m/1024} GB</option>)}</select></Field><Field label="Concurrent downloads"><select value={settings.downloadConcurrency} onChange={e => update('downloadConcurrency',Number(e.target.value))}>{[1,2,3,4,6,8].map(n => <option key={n}>{n}</option>)}</select></Field></div></section>
       <section className="panel settings-section"><SectionTitle title="Connected catalogs" caption="Discover projects through their official APIs."/><div className="integration-title"><span className="provider-tile modrinth">M</span><div><strong>Modrinth</strong><p>Open catalog · No API key needed</p></div><Badge tone="green">Available</Badge></div><div className="integration-title"><span className="provider-tile curseforge">C</span><div><strong>CurseForge</strong><p>Authorized API access</p></div><Badge tone={app.data.settings.curseforgeConfigured ? 'green' : 'amber'}>{app.data.settings.curseforgeConfigured ? 'Key configured' : 'Setup needed'}</Badge></div><Field label="CurseForge API key" help="Stored encrypted by the operating system. Keys are never returned to the interface."><input type="password" autoComplete="off" value={key} onChange={e => { setKey(e.target.value); setKeyChanged(true); }} placeholder={app.data.settings.curseforgeConfigured ? 'Saved securely · enter a new key to replace' : 'Paste an authorized CurseForge API key'}/></Field><div className="row-between"><Button variant="ghost" icon={<ExternalLink size={14}/>} onClick={() => void app.run(() => invoke('app.openExternal', { url: 'https://console.curseforge.com/' }))}>CurseForge developer console</Button>{app.data.settings.curseforgeConfigured && <Button variant="ghost" onClick={async () => { if (await app.confirm('Remove the saved API key?', 'CurseForge discovery and downloads will require a new key.')) { setKey(''); setKeyChanged(true); app.notify('Key will be removed when you save changes.'); } }}>Remove key</Button>}</div></section>
       <DriveSettings saving={busy} onSave={saveDrive} enabled={settings.googleDriveBackupEnabled} intervalMinutes={settings.googleDriveBackupIntervalMinutes} onEnabledChange={value=>update('googleDriveBackupEnabled',value)} onIntervalChange={value=>update('googleDriveBackupIntervalMinutes',value)}/>
-      <section className="panel settings-section"><SectionTitle title="Backup preferences" caption="Keep a way back before your next big change."/><div className="form-grid"><Field label="Scheduled backup interval"><select value={settings.backupIntervalHours} onChange={e => update('backupIntervalHours',Number(e.target.value))}><option value={0}>Manual backups only</option><option value={1}>Every hour</option><option value={3}>Every 3 hours</option><option value={6}>Every 6 hours</option><option value={12}>Every 12 hours</option><option value={24}>Every day</option></select></Field><Field label="Scheduled backups to keep"><input type="number" min={1} max={100} value={settings.backupRetention} onChange={e => update('backupRetention',Number(e.target.value))}/></Field></div><p className="muted small">Scheduling runs while Ember is open. Live backups keep players connected. Review backup notes for any files that could not be captured consistently.</p></section>
+      <section className="panel settings-section"><SectionTitle title="Local backups" caption="These settings control backups stored on this PC."/><div className="form-grid"><Field label="Scheduled backup interval"><select value={settings.backupIntervalHours} onChange={e => update('backupIntervalHours',Number(e.target.value))}><option value={0}>No local schedule</option><option value={1}>Every hour</option><option value={3}>Every 3 hours</option><option value={6}>Every 6 hours</option><option value={12}>Every 12 hours</option><option value={24}>Every day</option></select></Field><Field label="Scheduled backups to keep"><input type="number" min={1} max={100} value={settings.backupRetention} onChange={e => update('backupRetention',Number(e.target.value))}/></Field></div><p className="muted small">Schedules run while Ember is open. Manual backups stay until you delete them.</p></section>
       <section className="panel settings-section"><SectionTitle title="Java runtimes" caption="Managed independently. Your system Java and PATH stay untouched."/><ErrorBox error={runtimes.error} retry={runtimes.reload}/>{runtimes.loading ? <div className="inline-loading"><LoaderCircle className="spin"/>Finding runtimes…</div> : runtimes.data?.length ? <div className="runtime-list">{runtimes.data.map((r,i) => <div key={`${r.path}-${i}`}><span className="java-icon">J{r.major}</span><div><strong>Java {r.major} <Badge>{r.managed ? 'Managed' : 'System'}</Badge></strong><p>{r.version}</p><code>{r.path}</code></div>{r.size != null && <span>{bytes(r.size)}</span>}</div>)}</div> : <p className="muted">Java is downloaded automatically when a server needs it.</p>}<div className="runtime-install"><select aria-label="Java version to install" value={major} onChange={e => setMajor(Number(e.target.value))}>{[8,11,16,17,21,25].map(m => <option key={m} value={m}>Java {m}</option>)}</select><Button busy={javaBusy} icon={<Download size={15}/>} onClick={async () => { setJavaBusy(true); await app.run(() => invoke('app.installJava', { major }), `Java ${major} is ready.`); runtimes.reload(); setJavaBusy(false); }}>Install managed runtime</Button></div></section>
     </div><aside className="settings-about panel"><div className="brand-symbol"><Flame size={34}/></div><h2>Ember</h2><p>Your Minecraft server workshop.</p><Badge>Version {app.data.appVersion}</Badge><hr/><div><ShieldCheck size={18}/><span>Local by design</span></div><p>Ember hosts servers on this computer. You can share them through playit.gg without changing router or firewall settings.</p><div><Server size={18}/><span>Minecraft Java Edition</span></div><p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p><Button variant="ghost" onClick={() => void app.run(() => invoke('app.openExternal', { url: 'https://www.minecraft.net/eula' }))}>Minecraft EULA<ExternalLink size={13}/></Button></aside></div></>;
 }

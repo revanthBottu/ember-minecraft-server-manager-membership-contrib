@@ -32,7 +32,7 @@ MRPACK export uses authorized Modrinth references and preserved original client-
 
 Backups do not intentionally stop running servers. Supported servers coordinate world saving, stage a copy, then restore automatic saving before compression/upload. Folia/custom/proxy fallback captures files individually and reports its limits. Active mod/plugin databases, player files or other changing files may not form one atomic point-in-time image; inspect each backup's consistency notes.
 
-Schedulers run only while Ember is open. Busy lifecycle/mutation operations defer capture. Failed destination copies retain the local snapshot for retry. A successful copy can still be awaiting Google synchronization; selecting an ordinary unsynced folder provides no cloud backup. Retention affects eligible local snapshots, not copies in the selected Drive location. Restore, world switching and mod/configuration mutations still require a stopped server.
+Schedulers run only while Ember is open. Other operations can delay backups. If a transfer fails, Ember keeps the local snapshot for retry. Google Drive for desktop must sync the selected folder for cloud protection. The Drive folder keeps the latest five verified copies per server, independently of local retention. Cleanup may be deferred if Ember cannot verify an older copy. Stop the server before restoring, switching worlds or changing mods and configuration.
 
 ## Startup and recovery scope
 
