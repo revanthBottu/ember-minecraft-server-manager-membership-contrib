@@ -1,0 +1,20 @@
+import { beforeEach, afterEach, describe, it, expect } from 'vitest';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { readLogHistory } from '../src/main/runtime/history';
+import type { ServerRecord } from '../src/shared/types';
+let root:string;let server:ServerRecord;
+beforeEach(async()=>{root=path.resolve('.local/tests',`history-${randomUUID()}`);await fs.mkdir(root,{recursive:true});server={id:'history-server',directory:root} as ServerRecord;});
+afterEach(async()=>{await fs.rm(root,{recursive:true,force:true});});
+async function log(relative:string,text:string,modified?:Date){const file=path.join(root,...relative.split('/'));await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,text);if(modified)await fs.utimes(file,modified,modified);return file;}
+describe('persistent console history',()=>{
+  it('loads the newest log by modification time and preserves ISO timestamps and levels',async()=>{await log('.ember/logs/z-old.log','2026-12-12T12:00:00.000Z old log\n',new Date('2026-12-12T12:00:00Z'));await log('.ember/logs/a-new.log','2026-12-13T12:01:00.000Z [Server thread/INFO]: Starting\n2026-12-13T12:01:01.500Z [Server thread/WARN]: Slow tick\n2026-12-13T12:01:02.000Z java.lang.RuntimeException: failure\n',new Date('2026-12-13T12:01:03Z'));const history=await readLogHistory(server);expect(history).toHaveLength(3);expect(history.map(line=>line.level)).toEqual(['info','warn','error']);expect(history[1].time).toBe('2026-12-13T12:01:01.500Z');expect(history.every(line=>line.serverId===server.id)).toBe(true);expect(history[2].text).toContain('RuntimeException');});
+  it('returns only the requested most recent lines',async()=>{await log('.ember/logs/session.log','2026-12-13T12:00:00Z first\n2026-12-13T12:00:01Z second\n2026-12-13T12:00:02Z third\n');expect((await readLogHistory(server,2)).map(line=>line.text)).toEqual(['second','third']);expect(await readLogHistory(server,0)).toEqual([]);});
+  it('bounds an oversized tail and discards the first partial line',async()=>{await log('.ember/logs/large.log','2026-12-13T00:00:00Z old header\n'+'partial-line-content'.repeat(180000)+'\r\n2026-12-13T12:00:01.000Z newest one\r\n2026-12-13T12:00:02.000Z [ERROR] newest two\r\n');const history=await readLogHistory(server);expect(history.map(line=>line.text)).toEqual(['newest one','[ERROR] newest two']);expect(history[1].level).toBe('error');});
+  it('returns no fabricated partial line for a single oversized line',async()=>{await log('.ember/logs/single.log','x'.repeat(3*1024*1024));expect(await readLogHistory(server)).toEqual([]);});
+  it('falls back to an imported Minecraft latest.log without inventing a date from time-only text',async()=>{const modified=new Date('2026-12-13T15:00:00Z');await log('logs/latest.log','[12:00:00] [Server thread/INFO]: Starting Minecraft\n[12:00:01] [Server thread/ERROR]: Missing dependency\n',modified);const history=await readLogHistory(server);expect(history).toHaveLength(2);expect(history[0].time).toBe(modified.toISOString());expect(history[0].text).toContain('[12:00:00]');expect(history[1].level).toBe('error');});
+  it('ignores a newer empty Ember log and returns useful native history',async()=>{await log('.ember/logs/empty.log','');await log('logs/latest.log','[INFO] imported history\n');expect((await readLogHistory(server))[0].text).toBe('[INFO] imported history');});
+  it('returns an empty list when no saved logs exist',async()=>{expect(await readLogHistory(server)).toEqual([]);});
+  it('does not follow log-directory junctions outside the managed server',async()=>{const outside=path.join(root,'outside');const instance=path.join(root,'instance');await fs.mkdir(outside);await fs.mkdir(instance);await fs.mkdir(path.join(instance,'.ember'));await fs.writeFile(path.join(outside,'secret.log'),'private');await fs.symlink(outside,path.join(instance,'.ember','logs'),process.platform==='win32'?'junction':'dir');await expect(readLogHistory({...server,directory:instance})).rejects.toThrow(/links|junction/);});
+});

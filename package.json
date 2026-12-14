@@ -1,0 +1,117 @@
+{
+    "name":  "ember-server-manager",
+    "version":  "0.1.1",
+    "description":  "Minecraft server manager for Windows with Modrinth and CurseForge modpacks, managed Java, live backups and Google Drive",
+    "author":  "Siddhartha Chekuri",
+    "private":  true,
+    "type":  "module",
+    "license":  "MIT",
+    "main":  "dist-electron/main.cjs",
+    "scripts":  {
+                    "dev":  "node scripts/dev.mjs",
+                    "build":  "tsc --noEmit \u0026\u0026 vite build \u0026\u0026 node scripts/build.mjs",
+                    "typecheck":  "tsc --noEmit",
+                    "test":  "vitest run",
+                    "test:e2e":  "playwright test",
+                    "start":  "electron .",
+                    "package":  "npm run build \u0026\u0026 electron-builder --win nsis portable --publish never",
+                    "package:dir":  "npm run build \u0026\u0026 electron-builder --dir --publish never"
+                },
+    "dependencies":  {
+                         "@iarna/toml":  "^2.2.5",
+                         "@radix-ui/react-dialog":  "^1.1.15",
+                         "@radix-ui/react-tooltip":  "^1.2.8",
+                         "clsx":  "^2.1.1",
+                         "fast-xml-parser":  "^5.3.3",
+                         "lucide-react":  "^0.468.0",
+                         "pidusage":  "^4.0.1",
+                         "react":  "^19.3.1",
+                         "react-dom":  "^19.3.1",
+                         "semver":  "^7.7.3",
+                         "sql.js":  "^1.17.0",
+                         "yaml":  "^2.9.1",
+                         "yauzl":  "^3.2.0",
+                         "yazl":  "^3.3.1",
+                         "zod":  "^4.6.7"
+                     },
+    "devDependencies":  {
+                            "@playwright/test":  "^1.58.0",
+                            "@rolldown/binding-win32-x64-msvc":  "^1.4.0",
+                            "@types/node":  "^22.10.0",
+                            "@types/pidusage":  "^2.0.5",
+                            "@types/react":  "^19.0.0",
+                            "@types/react-dom":  "^19.0.0",
+                            "@types/semver":  "^7.7.1",
+                            "@types/sql.js":  "^1.4.9",
+                            "@types/yauzl":  "^2.10.3",
+                            "@types/yazl":  "^3.3.0",
+                            "@vitejs/plugin-react":  "^6.3.1",
+                            "autoprefixer":  "^10.4.20",
+                            "electron":  "^45.7.0",
+                            "electron-builder":  "^26.0.12",
+                            "esbuild":  "^0.28.2",
+                            "postcss":  "^8.5.6",
+                            "prettier":  "^3.10.2",
+                            "tailwindcss":  "^3.4.19",
+                            "tsx":  "^4.21.0",
+                            "typescript":  "^5.9.3",
+                            "vite":  "^8.4.2",
+                            "vitest":  "^5.1.2"
+                        },
+    "build":  {
+                  "appId":  "local.ember.servers",
+                  "productName":  "Ember",
+                  "directories":  {
+                                      "output":  "release"
+                                  },
+                  "publish":  [
+
+                              ],
+                  "files":  [
+                                "dist/**/*",
+                                "dist-electron/**/*",
+                                "docs/third-party/maven/**/*",
+                                "assets/icon.png",
+                                "package.json",
+                                "LICENSE",
+                                "THIRD_PARTY_NOTICES.md"
+                            ],
+                  "extraResources":  [
+                                         {
+                                             "from":  "node_modules/sql.js/dist/sql-wasm.wasm",
+                                             "to":  "sql-wasm.wasm"
+                                         }
+                                     ],
+                  "win":  {
+                              "target":  [
+                                             "nsis",
+                                             "portable"
+                                         ],
+                              "icon":  "assets/icon.ico",
+                              "signAndEditExecutable":  true
+                          },
+                  "nsis":  {
+                               "oneClick":  false,
+                               "allowToChangeInstallationDirectory":  true,
+                               "createDesktopShortcut":  true,
+                               "artifactName":  "Ember-Setup-${version}-${arch}.${ext}"
+                           },
+                  "portable":  {
+                                   "artifactName":  "Ember-Portable-${version}-${arch}.${ext}"
+                               }
+              },
+    "engines":  {
+                    "node":  "\u003e=24.0.0"
+                },
+    "overrides":  {
+                      "tar":  "^8.1.8"
+                  },
+    "homepage":  "https://github.com/schekuri4/ember-minecraft-server-manager",
+    "repository":  {
+                       "type":  "git",
+                       "url":  "https://github.com/schekuri4/ember-minecraft-server-manager.git"
+                   },
+    "bugs":  {
+                 "url":  "https://github.com/schekuri4/ember-minecraft-server-manager/issues"
+             }
+}

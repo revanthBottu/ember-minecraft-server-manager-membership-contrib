@@ -1,0 +1,13 @@
+import { spawn } from 'node:child_process';
+import { build } from 'esbuild';
+import { createServer } from 'vite';
+import electron from 'electron';
+import path from 'node:path';
+await build({entryPoints:['src/main/main.ts'],bundle:true,platform:'node',format:'cjs',outfile:'dist-electron/main.cjs',packages:'external',sourcemap:true});
+await build({entryPoints:['src/main/preload.ts'],bundle:true,platform:'node',format:'cjs',outfile:'dist-electron/preload.cjs',external:['electron']});
+const server=await createServer(); await server.listen();
+const env={...process.env,EMBER_DEV_URL:'http://127.0.0.1:5173',EMBER_DATA_DIR:process.env.EMBER_DATA_DIR||path.resolve('.local/app-data')};
+delete env.ELECTRON_RUN_AS_NODE;
+const child=spawn(electron,['.'],{env,stdio:'inherit',windowsHide:true});
+child.on('exit',async(code)=>{await server.close();process.exit(code||0)});
+process.on('SIGINT',()=>child.kill());

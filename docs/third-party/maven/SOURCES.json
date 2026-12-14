@@ -1,0 +1,30 @@
+[
+  {
+    "version": "3.6.3",
+    "name": "LICENSE",
+    "source": "https://raw.githubusercontent.com/apache/maven/maven-3.6.3/LICENSE",
+    "size": 11358,
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "version": "3.6.3",
+    "name": "NOTICE",
+    "source": "https://raw.githubusercontent.com/apache/maven/maven-3.6.3/NOTICE",
+    "size": 166,
+    "sha256": "05ae716d43260f68b3d231d32105c2f837439e03c62440ee9f38703c0406afa1"
+  },
+  {
+    "version": "3.8.5",
+    "name": "LICENSE",
+    "source": "https://raw.githubusercontent.com/apache/maven/maven-3.8.5/LICENSE",
+    "size": 11358,
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "version": "3.8.5",
+    "name": "NOTICE",
+    "source": "https://raw.githubusercontent.com/apache/maven/maven-3.8.5/NOTICE",
+    "size": 166,
+    "sha256": "05ae716d43260f68b3d231d32105c2f837439e03c62440ee9f38703c0406afa1"
+  }
+]

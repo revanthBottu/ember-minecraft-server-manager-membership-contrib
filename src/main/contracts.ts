@@ -1,0 +1,13 @@
+import type { AppEvent, BackupRecord, CatalogProject, CatalogVersion, DownloadTask, InstallJob, InstallRequest, JavaRuntime, LaunchSpec, LogLine, SearchQuery, SearchResult, ServerRecord, ServerStats, SoftwareVersion, ServerKind } from '../shared/types';
+export type Emit = (event: AppEvent) => void;
+export interface DownloadOptions { url: string; destination: string; name?: string; hashes?: Record<string,string>; size?: number; headers?: Record<string,string>; }
+export interface DownloadService { download(options: DownloadOptions): Promise<string>; list(): DownloadTask[]; action(id: string, action: 'pause' | 'resume' | 'cancel'): void; }
+export interface JavaService { ensure(major: number): Promise<JavaRuntime>; list(): Promise<JavaRuntime[]>; }
+export interface RuntimeService { start(server: ServerRecord): Promise<void>; stop(id: string, force?: boolean): Promise<void>; command(id: string, command: string): void; logs(id: string): LogLine[]; stats(id: string): ServerStats | undefined; isRunning(id: string): boolean; shutdown(): Promise<void>; withLiveSnapshot?<T>(server: ServerRecord, capture: (mode: 'live-save' | 'live-files', warnings: string[]) => Promise<T>): Promise<T>; }
+export interface BackupService { create(server: ServerRecord, name?: string, reason?: BackupRecord['reason']): Promise<BackupRecord>; restore(server: ServerRecord, backup: BackupRecord): Promise<void>; }
+export interface CatalogService { search(query: SearchQuery): Promise<SearchResult>; project(provider: 'modrinth' | 'curseforge', id: string): Promise<CatalogProject>; versions(provider: 'modrinth' | 'curseforge', id: string, minecraftVersion?: string, loader?: string): Promise<CatalogVersion[]>; version(provider: 'modrinth' | 'curseforge', projectId: string, versionId: string): Promise<CatalogVersion>; }
+export interface InstallContext { root: string; downloads: DownloadService; java: JavaService; catalog: CatalogService; emit: Emit; updateServer(server: ServerRecord): void; updateJob(job: InstallJob): void; }
+export interface InstallerService { install(server: ServerRecord, request: InstallRequest, job: InstallJob): Promise<ServerRecord>; versions(kind: ServerKind, minecraftVersion?: string): Promise<SoftwareVersion[]>; }
+export interface ProcessOptions { emit: Emit; onStatus(id: string, status: ServerRecord['status'], error?: string): void; onVerified(id: string): void; }
+export interface FileServices { safePath(root: string, relative: string): Promise<string>; extractZip(archive: string, destination: string, options?: { stripPrefix?: string; maxBytes?: number; maxEntries?: number }): Promise<void>; }
+export type { LaunchSpec };

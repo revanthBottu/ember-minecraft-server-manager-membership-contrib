@@ -1,0 +1,29 @@
+node_modules/
+dist/
+dist-electron/
+release/
+.local/
+.env*
+!.env.example
+test-results/
+playwright-report/
+coverage/
+*.log
+*.tsbuildinfo
+# Private development brief and working notes
+PROGRESS.md
+docs/MISSION.md
+# Local profiles, credentials and game data must never be published
+*.sqlite
+*.sqlite-*
+*.db
+*.dpapi
+*.enc
+*.pem
+*.pfx
+*.p12
+*.jar
+*.mrpack
+*.exe
+backups/
+servers/
