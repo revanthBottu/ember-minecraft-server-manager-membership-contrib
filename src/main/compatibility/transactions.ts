@@ -18,7 +18,7 @@ import type {
 import type { ModRecord, ServerRecord } from "../../shared/types";
 import { safePath } from "../files/safety";
 import { scanMods } from "./metadata";
-import { checkCompatibility } from "./check";
+import { checkInstalledCompatibility } from "./loader-libraries";
 import { resolveDependencies } from "./resolver";
 
 interface TransactionOptions {
@@ -92,7 +92,7 @@ export class ModTransactions {
         if(next.filter(mod=>mod.enabled&&mod.file===file).every(mod=>mod.metadata?.environment==='client'))throw new Error(`Change blocked: ${file} contains only client-side mods and cannot add server functionality.`);
       }
       const candidate = await this.options.prepareServer?.(server, next) ?? server;
-      const errors = checkCompatibility(next, candidate).filter(
+      const errors = (await checkInstalledCompatibility(next, candidate)).filter(
         (x) => x.severity === "error",
       );
       if (errors.length)

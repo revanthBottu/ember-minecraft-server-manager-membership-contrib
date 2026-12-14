@@ -26,7 +26,7 @@ export async function unwrapServerPack(directory: string, limits: { maxBytes: nu
     if (depth >= 3) throw new Error('The official server pack exceeds the three nested archive wrapper limit.');
     if (usedBytes >= limits.maxBytes) throw new Error('The official server pack exceeds its aggregate extraction size limit.');
     const output = await safePath(path.dirname(directory), `${path.basename(directory)}-unwrapped-${++depth}`);
-    await extractZip(await safePath(current, archives[0].name), output, { maxBytes: limits.maxBytes - usedBytes, maxEntries: limits.maxEntries });
+    await extractZip(await safePath(current, archives[0].name), output, { modpack: true, maxBytes: limits.maxBytes - usedBytes, maxEntries: limits.maxEntries });
     usedBytes += await directorySize(output);
     current = await findPackRoot(output);
   }

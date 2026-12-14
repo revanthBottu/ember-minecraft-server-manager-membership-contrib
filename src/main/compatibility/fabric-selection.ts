@@ -37,7 +37,7 @@ function compareVersions(a:string,b:string):number {
 /** Metadata-only, bounded candidate resolution. It never loads or modifies JARs. */
 export function selectFabricCandidates(
   mods:ModRecord[],builtin:Record<string,string>,preserveClientArtifacts:boolean,match:VersionMatcher,
-  overrides:Partial<Limits>={},
+  overrides:Partial<Limits>={},loaderLibraries:ModMetadata[]=[],
 ):FabricSelection {
   const limits:Limits={maxCandidates:4096,maxStates:20000,maxWork:12_000_000,...overrides};
   const issues:CompatibilityIssue[]=[];
@@ -47,17 +47,17 @@ export function selectFabricCandidates(
   const visit=(metadata:ModMetadata,parent?:Candidate,depth=0)=>{
     if(++visited>limits.maxCandidates||depth>32||metadata.provides.length>256){unsupported=true;return;}
     if(metadata.environment==='client'){
-      if(!parent&&!(metadata.loader==='fabric'&&preserveClientArtifacts)){
+      if(depth===0&&!(metadata.loader==='fabric'&&preserveClientArtifacts)){
         issues.push({severity:'error',code:'client-only',modId:metadata.id,message:`${metadata.name} is client-only and cannot run on a dedicated server.`});
       }else if(metadata.loader==='fabric'){
         environmentDisabled.set(metadata.id,[...(environmentDisabled.get(metadata.id)||[]),metadata]);
-        if(!parent)issues.push({severity:'info',code:'environment-filtered',modId:metadata.id,message:`${metadata.name} is retained for this pack. Fabric excludes its client-only code on a dedicated server.`});
+        if(depth===0)issues.push({severity:'info',code:'environment-filtered',modId:metadata.id,message:`${metadata.name} is retained for this pack. Fabric excludes its client-only code on a dedicated server.`});
       }
       // Fabric does not discover children of an environment-disabled parent.
       return;
     }
     const labelSet=new Set([metadata.id,...metadata.provides]);
-    const candidate:Candidate={metadata,root:!parent,parents:new Set(parent?[parent]:[]),labels:[...labelSet],labelSet,index:0,depth};
+    const candidate:Candidate={metadata,root:depth===0,parents:new Set(parent?[parent]:[]),labels:[...labelSet],labelSet,index:0,depth};
     if(metadata.loader==='fabric'&&metadata.schemaVersion!==undefined&&metadata.schemaVersion!==0&&metadata.schemaVersion!==1)unsupported=true;
     candidates.push(candidate);
     for(const nested of metadata.nested||[])visit(nested,candidate,depth+1);
@@ -67,6 +67,9 @@ export function selectFabricCandidates(
     if(record.metadata)visit(record.metadata);
     else issues.push({severity:'warning',code:'unknown-metadata',modId:record.id,message:`${record.name}: compatibility metadata is unavailable.`});
   }
+  // The actual Fabric loader is always present. Its declared children are
+  // optional nested providers whose parent does not need a solver variable.
+  for(const library of loaderLibraries)visit(library,undefined,1);
   candidates.sort((a,b)=>Number(b.root)-Number(a.root)||a.metadata.id.localeCompare(b.metadata.id)||compareVersions(b.metadata.version,a.metadata.version)||a.depth-b.depth||a.metadata.file.localeCompare(b.metadata.file));
   // Bring newer overlapping providers ahead without crossing the root/nested boundary.
   // The hard constraints below still decide whether any preferred provider can be selected.
@@ -102,7 +105,7 @@ export function selectFabricCandidates(
   for(const id of required)structural.push(providers.get(id)!.map(candidate=>candidate.index+1));
   for(const candidate of candidates){
     const negative=-candidate.index-1;
-    if(!candidate.root)structural.push([negative,...[...candidate.parents].map(parent=>parent.index+1)]);
+    if(candidate.parents.size)structural.push([negative,...[...candidate.parents].map(parent=>parent.index+1)]);
     if(candidate.labels.some(id=>Object.hasOwn(builtin,id)))structural.push([negative]);
     for(const [id,range]of Object.entries(candidate.metadata.depends)){
       if(Object.hasOwn(builtin,id)){
@@ -168,7 +171,7 @@ export function selectFabricCandidates(
     const occupied=new Set<string>();
     for(const candidate of candidates){
       if(candidate.labels.some(id=>occupied.has(id)))continue;
-      if(!candidate.root&&![...candidate.parents].some(parent=>chosen.has(parent)))continue;
+      if(candidate.parents.size&&![...candidate.parents].some(parent=>chosen.has(parent)))continue;
       chosen.add(candidate);candidate.labels.forEach(id=>occupied.add(id));
     }
   }

@@ -3,6 +3,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {promises as fs, createReadStream} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {DriveStatus} from '../../shared/types';
+import {DRIVE_FOLDER_RETENTION} from './drive-folder';
 
 export interface DriveCredentials {
   clientId:string; clientSecret?:string; accessToken?:string; refreshToken?:string;
@@ -15,10 +16,14 @@ interface Options {
   fetch?:typeof fetch;
   now?:()=>number;
 }
-interface DriveFile {id:string;size?:string;md5Checksum?:string;webViewLink?:string;}
+interface DriveFile {id:string;size?:string;md5Checksum?:string;webViewLink?:string;parents?:string[];}
+export interface DriveApiReceipt {
+  serverId:string; backupId:string; createdAt:string; fileId:string;
+  parentId:string; bytes:number; md5:string;
+}
 interface Operation {generation:number;signal:AbortSignal;}
 class OAuthGrantError extends Error {}
-class DriveRequestError extends Error {constructor(message:string,readonly recoverable=false){super(message);}}
+class DriveRequestError extends Error {constructor(message:string,readonly recoverable=false,readonly status?:number){super(message);}}
 const SCOPE='https://www.googleapis.com/auth/drive.file';
 const CLIENT=/^[a-zA-Z0-9_.-]+\.apps\.googleusercontent\.com$/;
 const API='https://www.googleapis.com/drive/v3';
@@ -180,12 +185,12 @@ export class DriveClient {
       const data=await json(response).catch(()=>({}));this.check(operation);const reason=data.error?.errors?.[0]?.reason;
       const retryable=response.status===429||response.status>=500||response.status===403&&['rateLimitExceeded','userRateLimitExceeded'].includes(reason);
       if(retryable&&!chunk&&attempt<3){const seconds=Math.min(30,Math.max(1,Number(response.headers.get('retry-after'))||2**attempt));await delay(seconds*1000,undefined,{signal});continue;}
-      throw new DriveRequestError(message(response.status,reason),retryable);
+      throw new DriveRequestError(message(response.status,reason),retryable,response.status);
     }
     throw new Error('Google Drive could not complete the request. Your local backup is retained.');
   }
   private async find(query:string,operation:Operation):Promise<DriveFile[]> {
-    const params=new URLSearchParams({q:`trashed = false and (${query})`,fields:'files(id,size,md5Checksum,webViewLink)',pageSize:'100',spaces:'drive'});
+    const params=new URLSearchParams({q:`trashed = false and (${query})`,fields:'files(id,size,md5Checksum,webViewLink,parents)',pageSize:'100',spaces:'drive'});
     const data=await json(await this.request(`${API}/files?${params}`,{},false,operation));this.check(operation);return Array.isArray(data.files)?data.files:[];
   }
   private async folder(serverId:string,serverName:string,operation:Operation):Promise<string> {
@@ -204,16 +209,66 @@ export class DriveClient {
     const created=await json(await this.request(`${API}/files?fields=id`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:`${serverName} (${serverId.slice(0,8)})`,mimeType:'application/vnd.google-apps.folder',parents:[root],appProperties:{emberServerId:serverId}})},false,operation));this.check(operation);
     if(typeof created.id!=='string'||!created.id)throw new Error('Google Drive did not return a server backup folder.');return created.id;
   }
+  /** Only retire uploads we recorded locally and can still verify in this server's folder. */
+  async prune(latest:DriveApiReceipt, receipts:DriveApiReceipt[]):Promise<string[]> {
+    const operation=this.operation();
+    const byFile=new Map<string,DriveApiReceipt>();
+    const byBackup=new Set<string>();
+    for(const r of [latest,...receipts]) {
+      if(r.serverId!==latest.serverId||r.parentId!==latest.parentId||!Number.isFinite(Date.parse(r.createdAt))
+        ||!/^[\w-]+$/.test(r.fileId)||byFile.has(r.fileId)||byBackup.has(r.backupId))continue;
+      byFile.set(r.fileId,r);
+      byBackup.add(r.backupId);
+    }
+    if(byFile.size<=DRIVE_FOLDER_RETENTION||byFile.get(latest.fileId)!==latest)return [];
+    const root=this.options.getCredentials()?.folderId;
+    if(!root)throw new Error('Drive backup folder could not be verified.');
+    const folders=await this.find(`'${quote(root)}' in parents and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='emberServerId' and value='${quote(latest.serverId)}' }`,operation);
+    if(!folders.some(f=>f.id===latest.parentId))throw new Error('Drive server folder has changed.');
+    const entries=[...byFile.values()].sort((a,b)=>Number(b===latest)-Number(a===latest)||Date.parse(b.createdAt)-Date.parse(a.createdAt));
+    let verified=0;
+    const removed:string[]=[];
+    for(const r of entries){
+      const endpoint=`${API}/files/${encodeURIComponent(r.fileId)}`;
+      const response=await this.request(endpoint+'?fields=id,trashed,mimeType,parents,appProperties,size,md5Checksum',{},false,operation)
+        .catch(error=>{
+          if(r!==latest&&error instanceof DriveRequestError&&error.status===404)return undefined;
+          throw error;
+        });
+      if(!response)continue;
+      const etag=response.headers.get('etag');
+      const file=await json(response);
+      this.check(operation);
+      if(file.id!==r.fileId||file.trashed!==false||file.mimeType!=='application/zip'||file.parents?.length!==1
+        ||file.parents[0]!==r.parentId||file.appProperties?.emberBackupId!==r.backupId
+        ||file.appProperties?.emberServerId!==r.serverId||file.appProperties?.emberCreatedAt!==r.createdAt
+        ||Number(file.size)!==r.bytes||r.bytes<1||!/^[a-f0-9]{32}$/.test(r.md5)||file.md5Checksum?.toLowerCase()!==r.md5){
+        if(r===latest)throw new Error('The newest Drive backup could not be confirmed.');
+        if(file.id===r.fileId&&file.trashed===true)removed.push(r.backupId);
+        continue;
+      }
+      if(++verified<=DRIVE_FOLDER_RETENTION)continue;
+      const updated=await json(await this.request(endpoint+'?fields=id,trashed',{
+        method:'PATCH',headers:{'Content-Type':'application/json',...(etag?{'If-Match':etag}:{})},
+        body:JSON.stringify({trashed:true}),
+      },false,operation));
+      this.check(operation);
+      if(updated.id!==r.fileId||updated.trashed!==true)throw new Error('Drive did not confirm moving an older backup to Trash.');
+      removed.push(r.backupId);
+    }
+    return removed;
+  }
   async upload(file:{path:string;id:string;serverId:string;serverName:string;createdAt:string},progress:(bytes:number,total:number)=>void):Promise<DriveFile> {
     if(this.connecting)throw new Error('Finish Google sign-in before uploading backups.');
     const operation=this.operation();
     const stat=await fs.lstat(file.path);if(!stat.isFile()||stat.isSymbolicLink()||!stat.size||stat.size>128*1024**3)throw new Error('Select a valid local backup archive under 128 GiB.');
     this.check(operation);const hash=createHash('md5');for await(const chunk of createReadStream(file.path)){this.check(operation);hash.update(chunk);}this.check(operation);
     const checksum=hash.digest('hex');
-    const verify=(remote:DriveFile)=>{this.check(operation);if(!remote?.id||Number(remote.size)!==stat.size||remote.md5Checksum?.toLowerCase()!==checksum)throw new Error('Google Drive backup verification failed. The original local archive is retained.');return {...remote,webViewLink:`https://drive.google.com/file/d/${encodeURIComponent(remote.id)}/view`};};
+    let parent:string|undefined;
+    const verify=(remote:DriveFile)=>{this.check(operation);if(!remote?.id||Number(remote.size)!==stat.size||remote.md5Checksum?.toLowerCase()!==checksum)throw new Error('Google Drive backup verification failed. The original local archive is retained.');return {...remote,parents:parent?[parent]:remote.parents,webViewLink:`https://drive.google.com/file/d/${encodeURIComponent(remote.id)}/view`};};
     const existing=await this.find(`appProperties has { key='emberBackupId' and value='${quote(file.id)}' }`,operation);
     if(existing[0]){const verified=verify(existing[0]);progress(stat.size,stat.size);return verified;}
-    const parent=await this.folder(file.serverId,file.serverName,operation);
+    parent=await this.folder(file.serverId,file.serverName,operation);
     const initial=await this.request(UPLOAD,{method:'POST',headers:{'Content-Type':'application/json','X-Upload-Content-Type':'application/zip','X-Upload-Content-Length':String(stat.size)},body:JSON.stringify({name:`${file.serverName.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,80)}-${file.createdAt.replaceAll(':','-')}.zip`,mimeType:'application/zip',parents:[parent],appProperties:{emberBackupId:file.id,emberServerId:file.serverId,emberCreatedAt:file.createdAt}})},false,operation);
     const location=initial.headers.get('location');await initial.body?.cancel();if(!location)throw new Error('Google Drive did not return a resumable upload session.');const session=validApiUrl(location);
     this.check(operation);const handle=await fs.open(file.path,'r');let offset=0,stalls=0;const block=8*1024*1024;progress(0,stat.size);

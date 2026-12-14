@@ -21,10 +21,10 @@ async function hashes(directory: string) {
   return result;
 }
 for (const input of markers) {
-  const marker = await safePath(localRoot, path.relative(localRoot, path.resolve(input)));
+  const marker = await safePath(localRoot, path.relative(localRoot, path.resolve(input)).split(path.sep).join('/'));
   if (path.basename(marker) !== '.ember-live-server.json') throw new Error('An isolated .ember-live-server.json marker is required.');
   const server = JSON.parse(await fs.readFile(marker, 'utf8')) as ServerRecord;
-  const directory = await safePath(localRoot, path.relative(localRoot, path.resolve(server.directory)));
+  const directory = await safePath(localRoot, path.relative(localRoot, path.resolve(server.directory)).split(path.sep).join('/'));
   if (directory.toLowerCase() !== path.dirname(marker).toLowerCase()) throw new Error('The marker must describe its own isolated directory.');
   const before = await hashes(directory);
   const start = performance.now(), mods = await scanMods(server.directory, [], server.kind, server.minecraftVersion), issues = checkCompatibility(mods, server), after = await hashes(server.directory);

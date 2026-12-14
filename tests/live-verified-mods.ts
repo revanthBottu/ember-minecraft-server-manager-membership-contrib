@@ -69,7 +69,7 @@ async function main() {
   const consentFile = path.resolve(".local/consent/minecraft-eula.json");
   const consent = await readRuntimeConsent(consentFile);
   const localRoot = path.resolve(".local");
-  const sourceRoot = await safePath(localRoot, path.relative(localRoot, path.resolve(args[1])));
+  const sourceRoot = await safePath(localRoot, path.relative(localRoot, path.resolve(args[1])).split(path.sep).join('/'));
   assert.equal(path.basename(path.dirname(sourceRoot)), "servers", "Choose a server from an isolated test profile's servers directory.");
   const sourceProfile = path.dirname(path.dirname(sourceRoot));
   const source = JSON.parse(

@@ -4,7 +4,8 @@ Ember has working desktop, installation and management workflows with real runti
 
 ## Release and account setup
 
-- Twenty Minecraft scenarios, including six modpacks, passed runtime checks in isolated instances. Consult the evidence for individual outcomes; do not treat an installed or metadata-clean pack as runtime-verified.
+- Review the [live modpack results](docs/MODPACK_TESTS.md) for tested versions and unresolved releases. These checks cover dedicated server startup and shutdown. They do not test a player joining with a matching client.
+- The five-copy limit covers each server's verified Ember backups in the connected location. Missing records, changed files or a failed cleanup can leave additional ZIPs. Local recovery snapshots and backups in a previously connected folder are independent.
 - The unpacked executable and actual portable bootstrap have smoke-test evidence. NSIS is built but has not been installed/uninstalled on the host. Artifacts are unsigned; publisher signing, isolated installer testing and broader soak tests remain release work.
 - The normal Google Drive flow uses the official Drive for desktop app and an already-synchronized folder. No Cloud credentials are required. A real 1,499-byte test ZIP reached Google Drive with independently matching MD5 and SHA-256 checksums. Ordinary backup status remains **Copied / sync pending**: local copy verification cannot confirm Google's eventual upload. Check Drive's sync status. Authentication, paused sync, quota, offline state and account restrictions are controlled by Google's app. [TEST_RESULTS.md](TEST_RESULTS.md) records the precise evidence and limits.
 - CurseForge features require a valid API key configured at runtime; releases do not bundle one. Dependency audit status belongs in the test evidence and may change with upstream releases.

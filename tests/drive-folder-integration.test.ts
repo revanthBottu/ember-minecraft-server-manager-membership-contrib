@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { AppService, type DesktopActions } from '../src/main/service';
 import { Store } from '../src/main/store';
 import { extractZip } from '../src/main/files/safety';
+import type { DriveFolderReceipt } from '../src/main/cloud/drive-folder';
 import type { DriveBackupState, ServerRecord } from '../src/shared/types';
 
 let root:string,profile:string,destination:string,store:Store,service:AppService,server:ServerRecord;
@@ -23,6 +24,29 @@ async function open(){
 }
 async function connect(){const status=await service.invoke('drive.desktop.connect',{folder:destination});await settled();return status;}
 async function copy(){await service.invoke('drive.backupNow',{serverId:server.id});await settled();return state()!;}
+
+/** Recreate the upgrade from 0.1.1, which saved driveSync only on the local ZIP record. */
+async function withPreviousCopies(retainLocally: number, year = 2000) {
+  await connect();
+  const folder = path.join(destination, 'Ember Backups', server.id);
+  await fs.mkdir(folder, { recursive: true });
+  const previous: string[] = [];
+  for (let n = 0; n < 5; n++) {
+    await fs.writeFile(path.join(server.directory, 'world', 'canary.txt'), 'snapshot ' + n);
+    const record = await service.invoke('backup.create', { serverId: server.id });
+    const file = path.join(folder, record.id + '.zip');
+    const createdAt = new Date(Date.UTC(year, 0, n + 1)).toISOString();
+    await fs.copyFile(record.path, file);
+    store.put('backup', record.id, { ...record, createdAt, reason: 'cloud', driveSync: {
+      path: file, copiedAt: createdAt, sha256: checksum(await fs.readFile(file)),
+    } });
+    previous.push(file);
+  }
+  store.put('settings', 'app', { ...store.settings(profile), backupRetention: retainLocally });
+  expect(store.all('drive-receipt')).toHaveLength(0);
+  await service.shutdown(); await open(); await settled();
+  return { folder, previous };
+}
 
 beforeEach(async()=>{
   await fs.mkdir('.local/tests',{recursive:true});root=await fs.mkdtemp(path.resolve('.local/tests/drive-folder-service-'));profile=path.join(root,'profile');destination=path.join(root,'selected-local-folder');await fs.mkdir(destination);
@@ -88,6 +112,111 @@ describe('credential-free Drive desktop handoff integration',()=>{
     await fs.writeFile(path.join(server.directory,'world','canary.txt'),'Next test snapshot');const second=await copy();expect(second.backupId).not.toBe(first.backupId);
     expect(store.backups(server.id)).toHaveLength(1);expect(await exists(firstBackup.path)).toBe(false);expect(await exists(first.copyPath!)).toBe(true);expect(await exists(second.copyPath!)).toBe(true);
     expect(second.status).toBe('sync-pending');expect(service.drive.upload).not.toHaveBeenCalled();
+  });
+
+  it('migrates verified historical ZIPs and keeps five per server even with only one local copy after reopening', async () => {
+    const { folder, previous } = await withPreviousCopies(1);
+    const first = await copy();
+    expect(first).toMatchObject({ status: 'sync-pending', destination: 'desktop' });
+    expect(store.backups(server.id)).toHaveLength(1);
+    expect(await exists(previous[0])).toBe(false);
+    expect(await fs.readdir(folder)).toHaveLength(5);
+    await service.shutdown(); await open(); await settled();
+    await service.invoke('drive.disconnect', undefined);
+    expect(await fs.readdir(folder)).toHaveLength(5);
+    await connect();
+    const second = await copy();
+    expect(second.status).toBe('sync-pending');
+    expect(second.retentionWarning).toBeUndefined();
+    const retained = [...previous.slice(2), first.copyPath!, second.copyPath!].sort();
+    expect((await fs.readdir(folder)).map(name => path.join(folder, name)).sort()).toEqual(retained);
+    expect(store.all<DriveFolderReceipt>('drive-receipt').map(receipt => receipt.path).sort()).toEqual(retained);
+    expect(store.backups(server.id).map(b => b.id)).toEqual([second.backupId]);
+    const restored = path.join(root, 'oldest-retained');
+    await extractZip(previous[2], restored);
+    expect(await fs.readFile(path.join(restored, 'world', 'canary.txt'), 'utf8')).toBe('snapshot 2');
+  });
+
+  it('retains the newest successful local and desktop backups after a system clock correction', async () => {
+    const { folder, previous } = await withPreviousCopies(1, 2900);
+    const copied = await copy();
+    expect(copied.status).toBe('sync-pending');
+    expect(copied.retentionWarning).toBeUndefined();
+    expect(store.backups(server.id).map(b => b.id)).toEqual([copied.backupId]);
+    expect(await exists(copied.copyPath!)).toBe(true);
+    expect(await fs.readdir(folder)).toHaveLength(5);
+    expect(await exists(previous[0])).toBe(false);
+  });
+
+  it('prunes after success only, distinguishes cleanup failure from copy failure, and retries cleanup on the next transfer', async () => {
+    const { folder, previous } = await withPreviousCopies(10);
+    vi.spyOn(service.driveFolder, 'copy').mockRejectedValueOnce(new Error('Disk full'));
+    const prune = vi.spyOn(service.driveFolder, 'prune').mockRejectedValueOnce(new Error('Destination busy'));
+    const failed = await copy();
+    expect(failed.status).toBe('failed');
+    expect(prune).not.toHaveBeenCalled();
+    expect(await fs.readdir(folder)).toHaveLength(5);
+    const retried = await copy();
+    expect(retried).toMatchObject({ status: 'sync-pending', backupId: failed.backupId });
+    expect(retried.retentionWarning).toBeTruthy();
+    expect(retried.error).toBeUndefined();
+    expect(await fs.readdir(folder)).toHaveLength(6);
+    const next = await copy();
+    expect(next.status).toBe('sync-pending');
+    expect(next.retentionWarning).toBeUndefined();
+    expect(next.backupId).not.toBe(retried.backupId);
+    expect(await fs.readdir(folder)).toHaveLength(5);
+    expect(await exists(previous[0])).toBe(false);
+    expect(await exists(previous[1])).toBe(false);
+    expect(store.backups(server.id)).toHaveLength(7);
+    const expired = store.backups(server.id).filter(b => b.driveExpiredAt);
+    expect(expired.map(b => b.id).sort()).toEqual(previous.slice(0, 2).map(file => path.basename(file, '.zip')).sort());
+    expect(expired.every(b => !b.driveSync)).toBe(true);
+    for (const backup of store.backups(server.id)) expect(await exists(backup.path)).toBe(true);
+  });
+
+  it('cancels retention on disconnect while preserving all destination copies and clearing stale status', async () => {
+    const { folder } = await withPreviousCopies(5);
+    const entered = deferred(), proceed = deferred();
+    const original = service.driveFolder.prune.bind(service.driveFolder);
+    vi.spyOn(service.driveFolder, 'prune').mockImplementationOnce(async (...args) => {
+      entered.resolve(); await proceed.promise;
+      return original(...args);
+    });
+    await service.invoke('drive.backupNow', { serverId: server.id });
+    try {
+      await entered.promise;
+      await service.invoke('drive.disconnect', undefined);
+    } finally { proceed.resolve(); }
+    await settled();
+    expect(state()).toBeUndefined();
+    expect((await service.invoke('drive.status', undefined)).connected).toBe(false);
+    expect(await fs.readdir(folder)).toHaveLength(6);
+  });
+
+  it('blocks deletion during handoff cleanup, then preserves Drive ZIPs and recovery data when the server is deleted', async () => {
+    await connect();
+    const entered = deferred(), proceed = deferred();
+    const original = service.driveFolder.prune.bind(service.driveFolder);
+    vi.spyOn(service.driveFolder, 'prune').mockImplementationOnce(async (...args) => {
+      entered.resolve(); await proceed.promise;
+      return original(...args);
+    });
+    const remove = () => service.invoke('server.delete', { id: server.id, confirmation: server.name });
+    await service.invoke('drive.backupNow', { serverId: server.id });
+    try {
+      await entered.promise;
+      await expect(remove()).rejects.toThrow(/Drive backup/);
+      expect(await exists(server.directory)).toBe(true);
+    } finally { proceed.resolve(); }
+    await settled();
+    const file = state()!.copyPath!, bytes = await fs.readFile(file);
+    await remove();
+    expect(await exists(server.directory)).toBe(false);
+    expect(await fs.readFile(file)).toEqual(bytes);
+    expect(state()).toBeUndefined();
+    expect(store.backups(server.id).some(b => b.reason === 'pre-modification')).toBe(true);
+    expect(store.backups(server.id).some(b => b.driveSync?.path === file)).toBe(true);
   });
 
   it.each(['disconnect','new selection'] as const)('does not persist a stale folder configuration after %s',async(action)=>{

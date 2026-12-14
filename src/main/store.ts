@@ -72,6 +72,40 @@ export class Store {
     this.db.run("DELETE FROM records WHERE kind = ? AND id = ?", [kind, id]);
     this.flush();
   }
+  /** Publish the archive and retire all active state in one SQLite snapshot. */
+  archiveServer(server: ServerRecord) {
+    this.atomicUpdate(() => {
+      const id = server.id;
+      if (this.backups(id).length) {
+        this.db.run('INSERT OR REPLACE INTO records(kind,id,value) VALUES (?,?,?)', [
+          'archived-server', id, JSON.stringify({ ...server, recovery: undefined, autoStart: false, autoRestart: false }),
+        ]);
+      }
+      for (const job of this.jobs().filter(j => j.serverId === id))
+        this.db.run("DELETE FROM records WHERE kind = 'job' AND id = ?", [job.id]);
+      this.db.run("DELETE FROM records WHERE id = ? AND kind IN ('server','mods','request','drive-state')", [id]);
+    });
+  }
+  restoreServer(server: ServerRecord, mods: ModRecord[]) {
+    this.atomicUpdate(() => {
+      this.db.run("INSERT INTO records(kind,id,value) VALUES ('server',?,?)", [server.id, JSON.stringify(server)]);
+      this.db.run("INSERT OR REPLACE INTO records(kind,id,value) VALUES ('mods',?,?)", [server.id, JSON.stringify(mods)]);
+      this.db.run("DELETE FROM records WHERE kind = 'archived-server' AND id = ?", [server.id]);
+    });
+  }
+  private atomicUpdate(change: () => void) {
+    const previous = this.db.export();
+    try {
+      change();
+      this.flush();
+    } catch (error) {
+      // No changed in-memory records may leak into a later flush after a failed rename.
+      const DatabaseClass = this.db.constructor as new (bytes: Uint8Array) => Database;
+      this.db.close();
+      this.db = new DatabaseClass(previous);
+      throw error;
+    }
+  }
   servers() {
     return this.all<ServerRecord>("server").sort((a, b) =>
       (b.lastPlayed || b.createdAt).localeCompare(a.lastPlayed || a.createdAt),

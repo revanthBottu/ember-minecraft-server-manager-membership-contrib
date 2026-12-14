@@ -16,6 +16,36 @@ const dependency = (id: string, flags: string, range = '[0,)') => `\n[[dependenc
 const record = (metadata: ModMetadata): ModRecord => ({ id: metadata.id, name: metadata.name, version: metadata.version, file: metadata.file, enabled: true, metadata });
 
 describe('Forge and NeoForge universal TOML descriptors', () => {
+  it.each(['\n','\r\n'])('preserves dependency tables after repeated Dynamic Surroundings display fields (%j)',async newline=>{
+    const fields='\tcredits="\n\n§6Author§r\nMore credits\n\n"\n\tauthors="§6Author§r\n"\n\tdescription="\nExample."\n';
+    const source=(base+fields+dependency('library','mandatory=true','[2,)')+'[[mods]]\nmodId="other"\nversion="1"\n'+fields).replaceAll('\n',newline);
+    const file=await jar({'META-INF/mods.toml':source});
+    const before=await fs.readFile(file);
+    const mods=await inspectJar(file,'forge','1.16.5');
+    expect(mods.map(mod=>mod.id)).toEqual(['sample','other']);
+    expect(mods[0].depends).toEqual({library:'[2,)'});
+    expect(await fs.readFile(file)).toEqual(before);
+  });
+  it.each(['credits="\n[[dependencies.sample]]\n"','description="\nmandatory=false\n"','description="\n# comment\n"','description="\ntext\\n\n"','credits="\n'+'text\n'.repeat(20)+'"'])('rejects ambiguous or oversized continuations in display text (%j)',async value=>{
+    await expect(inspectJar(await jar({'META-INF/mods.toml':base+value}),'forge','1.16.5')).rejects.toThrow('Unterminated string');
+  });
+  it.each(['\n','\r\n'])('recovers a Twilight Forest authors field with a final newline, preserving dependencies and JAR bytes (%j)',async newline=>{
+    const source=(base+'authors="First Author, Second Author\n" #optional\n'+dependency('forge','mandatory=true','[36.1.0,)')+dependency('library','mandatory=true','[2,)')).replaceAll('\n',newline);
+    const file=await jar({'META-INF/mods.toml':source});
+    const original=await fs.readFile(file);
+    const [mod]=await inspectJar(file,'forge','1.16.5');
+    expect(mod.depends).toEqual({forge:'[36.1.0,)',library:'[2,)'});
+    expect(checkCompatibility([record(mod)],{kind:'forge',minecraftVersion:'1.16.5',loaderVersion:'36.2.34',javaVersion:8})).toContainEqual(expect.objectContaining({severity:'error',code:'missing-dependency',dependencyId:'library'}));
+    expect(await fs.readFile(file)).toEqual(original);
+  });
+  it.each(['authors="x\n[[dependencies.sample]]\n"','authors="x\n" mandatory=false','loaderVersion="[36,)\n"','authors="x\n"\nversionRange="oops'])('still rejects malformed TOML outside a final authors newline (%j)',async value=>{
+    const file=await jar({'META-INF/mods.toml':base+value});
+    await expect(inspectJar(file,'forge','1.16.5')).rejects.toThrow();
+  });
+  it('keeps native NeoForge metadata strict',async()=>{
+    const file=await jar({'META-INF/neoforge.mods.toml':base+'authors="A\n" #optional\n'});
+    await expect(inspectJar(file,'neoforge','1.21.1')).rejects.toThrow('Unterminated string');
+  });
   it('keeps the preferred Forge descriptor when the other loader is explicitly optional', async () => {
     const file = await jar({
       'META-INF/mods.toml': base + dependency('forge', 'mandatory=false', '[46,)') + dependency('neoforge', 'mandatory=false', '[20.2,)') + dependency('minecraft', 'mandatory=true', '[1.20,1.21)'),

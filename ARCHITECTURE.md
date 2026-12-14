@@ -32,6 +32,10 @@ The connection panel derives addresses from actual server properties, including 
 
 ## Local and cloud backups
 
+Deleting a server locks its lifecycle and checks the exact name and managed directory. Any nonempty installation receives a verified local snapshot. Ember temporarily renames the managed folders, commits the archived identity and removal of active records in one database snapshot, and then removes the retired folders. A failed database write rolls back the state and folder names. Recovery validates and scans a fresh extraction before publishing it. It rejects occupied destinations and restores a loopback configuration with automatic startup disabled.
+
+Drive retention is independent of the local archive list. Each successful copy records an ID, server, path, size, time and SHA-256 digest. The desktop transport checks the destination identity, verifies surviving copies, and expires only matching older files after confirming the new copy. An interrupted, disconnected or failed cleanup cannot turn a successful transfer into a duplicate retry. The optional API transport checks local upload records against remote parents, application metadata and checksums before sending older copies to Trash.
+
 Manual, local scheduled and cloud backups share the capture path. A running supported server receives `save-off` and an acknowledged `save-all`; files are copied to staging while saving is coordinated. Saving is restored before ZIP compression and cloud upload. Folia, custom servers and proxies use a per-file fallback. Capture metadata distinguishes `offline`, `live-save` and `live-files` and carries consistency warnings for active mod/player files; the renderer does not promise a globally atomic live image.
 
 Restore requires a stopped instance. Extraction is validated before replacing files, and the original directory remains recoverable. Retained backups can recreate a removed server's recorded identity. Busy lifecycle or mutation operations defer scheduled capture.

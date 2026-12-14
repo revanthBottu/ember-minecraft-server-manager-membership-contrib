@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, CircleHelp, Download, Flame, FolderArchive, Home, Layers3, LayoutGrid, LoaderCircle, Menu, Package, Plus, Search, Server, Settings, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { AppEvent, Bootstrap, CatalogProject, CatalogVersion, ServerRecord } from '../shared/types';
 import { AppContext, type AppContextValue, type Page } from './context';
@@ -7,6 +7,7 @@ import { Catalog, ProjectDetail } from './Catalog';
 import { HomePage, ServersPage, DownloadsPage, BackupsPage, SettingsPage } from './Pages';
 import { ServerPage } from './Server';
 import { CreateDialog } from './Create';
+import { DeleteServerDialog } from './ServerDeletion';
 
 const navigation: { id: Page; name: string; icon: React.ElementType; group?: string }[] = [
   { id: 'home', name: 'Home', icon: Home }, { id: 'servers', name: 'My Servers', icon: Server },
@@ -21,11 +22,17 @@ export default function App() {
   const [server, setServer] = useState<ServerRecord>(); const [project, setProject] = useState<CatalogProject>();
   const [create, setCreate] = useState<{ project?: CatalogProject; version?: CatalogVersion }>();
   const [modTarget, setModTarget] = useState<ServerRecord>();
+  const [deleteId, setDeleteId] = useState<string>();
+  const refreshSequence = useRef(0);
   const [toast, setToast] = useState<{ text: string; error: boolean; id: number }>();
   const [question, setQuestion] = useState<{ title: string; message: string; destructive: boolean; resolve: (answer: boolean) => void }>();
   const [prompt, setPrompt] = useState<{ title: string; label: string; value: string; resolve: (value: string | null) => void }>();
   const [eula, setEula] = useState<ServerRecord>(); const [eulaChecked, setEulaChecked] = useState(false); const [eulaBusy, setEulaBusy] = useState(false);
-  const refresh = useCallback(async () => { const state = await invoke('app.bootstrap', undefined); setData(state); setLoadError(''); }, []);
+  const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
+    const state = await invoke('app.bootstrap', undefined);
+    if (sequence === refreshSequence.current) { setData(state); setLoadError(''); }
+  }, []);
   useEffect(() => { if (!window.ember) return; void refresh().catch(e => setLoadError(e.message)); return window.ember.onEvent((event: AppEvent) => {
     if (event.type === 'server') setServer(s => s?.id === event.data.id ? event.data : s);
     setData(current => { if (!current) return current; const replace = <T extends { id: string }>(list: T[], item: T) => [item, ...list.filter(e => e.id !== item.id)];
@@ -45,7 +52,16 @@ export default function App() {
   };
   if (!window.ember) return <div className="boot-screen"><Flame size={44} /><h1>Ember lives on your desktop.</h1><p>Open the Ember application to manage local Minecraft servers.</p><code>npm run dev</code></div>;
   if (!data) return <div className="boot-screen"><Flame size={44} /><h1>Lighting the forge.</h1>{loadError ? <ErrorBox error={loadError} retry={() => void refresh().catch(e => setLoadError(e.message))} /> : <><p>Preparing your local server workshop</p><LoaderCircle className="spin" /></>}</div>;
-  const context: AppContextValue = { data, page, refresh, navigate, openServer: s => { setServer(s); setPage('server'); }, openProject: p => { setProject(p); setPage('project'); }, create: (p, v) => setCreate({ project: p, version: v }), discoverMods: s => { setModTarget(s); setPage('mods'); }, modTarget, notify, run, serverAction, confirm: (title, message, destructive = false) => new Promise(resolve => setQuestion({ title, message, destructive, resolve })), prompt: (title, label, initial = '') => new Promise(resolve => setPrompt({ title, label, value: initial, resolve })) };
+  const context: AppContextValue = { data, page, refresh, navigate, requestDelete: s => setDeleteId(s.id), openServer: s => { setServer(s); setPage('server'); }, openProject: p => { setProject(p); setPage('project'); }, create: (p, v) => setCreate({ project: p, version: v }), discoverMods: s => { setModTarget(s); setPage('mods'); }, modTarget, notify, run, serverAction, confirm: (title, message, destructive = false) => new Promise(resolve => setQuestion({ title, message, destructive, resolve })), prompt: (title, label, initial = '') => new Promise(resolve => setPrompt({ title, label, value: initial, resolve })) };
+  const deleteTarget = deleteId && data.servers.find(s => s.id === deleteId);
+  const finishDeletion = (deleted: ServerRecord) => {
+    setDeleteId(undefined);
+    setData(current => current && { ...current, servers: current.servers.filter(s => s.id !== deleted.id) });
+    if (server?.id === deleted.id) setServer(undefined);
+    if (page === 'server') navigate('servers');
+    notify(`Deleted “${deleted.name}”. Existing backups were kept.`);
+    void refresh().catch(() => notify('The server was deleted. Could not refresh the backup list. Reopen Ember to reload it.', true));
+  };
   const activeCount = data.servers.filter(s => s.status === 'running').length;
   const downloadCount = data.downloads.filter(d => ['queued','downloading'].includes(d.status)).length;
   const activeNav = page === 'server' ? 'servers' : page === 'project' ? project?.projectType === 'modpack' ? 'modpacks' : 'mods' : page;
@@ -60,6 +76,7 @@ export default function App() {
     </main>
   </div>
   {create && <CreateDialog project={create.project} version={create.version} onClose={() => setCreate(undefined)}/>}
+  {deleteTarget && <DeleteServerDialog key={deleteTarget.id} server={deleteTarget} onClose={() => setDeleteId(undefined)} onDeleted={() => finishDeletion(deleteTarget)}/>}
   <Modal open={!!question} onClose={() => { question?.resolve(false); setQuestion(undefined); }} title={question?.title || ''} subtitle="Review this action before continuing."><div className="modal-body"><p>{question?.message}</p></div><div className="modal-footer"><Button onClick={() => { question?.resolve(false); setQuestion(undefined); }}>Cancel</Button><Button variant={question?.destructive ? 'danger' : 'primary'} onClick={() => { question?.resolve(true); setQuestion(undefined); }}>Confirm</Button></div></Modal>
   <Modal open={!!prompt} onClose={() => { prompt?.resolve(null); setPrompt(undefined); }} title={prompt?.title || ''}><form onSubmit={e => { e.preventDefault(); prompt?.resolve(prompt.value.trim()); setPrompt(undefined); }}><div className="modal-body"><label className="field"><span>{prompt?.label}</span><input autoFocus value={prompt?.value || ''} onChange={e => setPrompt(p => p && { ...p, value: e.target.value })} required maxLength={180}/></label></div><div className="modal-footer"><Button onClick={() => { prompt?.resolve(null); setPrompt(undefined); }} type="button">Cancel</Button><Button variant="primary" type="submit">Continue</Button></div></form></Modal>
   <Modal open={!!eula} onClose={() => !eulaBusy && setEula(undefined)} title="One last thing before you play." subtitle="Minecraft End User License Agreement"><div className="modal-body"><div className="eula-icon"><BookOpen size={30}/></div><p>To run <strong>{eula?.name}</strong>, you need to read and accept the Minecraft EULA. Your choice is stored for this server.</p><Button icon={<ArrowRight size={15}/>} onClick={() => void run(() => invoke('app.openExternal', { url: 'https://www.minecraft.net/eula' }))}>Read the Minecraft EULA</Button><label className="check-row"><input type="checkbox" checked={eulaChecked} onChange={e => setEulaChecked(e.target.checked)}/><span>I have read and agree to the Minecraft EULA.</span></label><p className="muted small">The first launch generates your world and may take a few minutes. Ember checks the server’s startup logs before marking it running.</p></div><div className="modal-footer"><Button onClick={() => setEula(undefined)} disabled={eulaBusy}>Not now</Button><Button variant="primary" disabled={!eulaChecked} busy={eulaBusy} onClick={async () => { if (!eula) return; setEulaBusy(true); const result = await run(async () => { await invoke('server.action', { id: eula.id, action: 'accept-eula' }); await invoke('server.action', { id: eula.id, action: 'start' }); await refresh(); return true; }); setEulaBusy(false); if (result) setEula(undefined); }}>Accept & start server</Button></div></Modal>

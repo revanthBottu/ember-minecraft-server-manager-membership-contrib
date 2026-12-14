@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { assertCredentialFreeDriveSettings, assertNativeFolderGrant, seedBackupFixture, verifyDesktopCopy, assertPendingCopy } from './smoke-drive-folder.mjs';
+import { assertCredentialFreeDriveSettings, assertNativeFolderGrant, seedBackupFixture, verifyDesktopCopy, verifyDesktopRotation, assertPendingCopy } from './smoke-drive-folder.mjs';
 import { seedCommittedRetryFixture, verifyCommittedRetry, assertRetryPersisted } from './smoke-legacy-retry.mjs';
 
 const require = createRequire(import.meta.url);
@@ -159,6 +159,7 @@ try {
   assertRetryPersisted(afterCopyRestart,retryFixture,check);
   assertPendingCopy(afterCopyRestart,fixture,driveDestination,check);
   check('Pending local handoff persists across a packaged restart',afterCopyRestart.drive.backups.some(item=>item.backupId===report.driveHandoff.backupId && item.status==='sync-pending'));
+  await verifyDesktopRotation(page,fixture,driveDestination,report.driveHandoff,check);
   await close();
   const archiveAfter = createHash('sha256').update(await fs.readFile(archive)).digest('hex');
   check('Packaged ASAR remained unchanged during testing', archiveAfter === report.archiveSha256);

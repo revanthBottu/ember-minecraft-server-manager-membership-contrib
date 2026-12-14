@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 - 2026-12-14
+
+- Added **Delete** to server cards and **Delete server** to the server header. The dialog can stop a running server, checks the exact name and protects the last local backup. Archived servers can be restored from Backups.
+- Google Drive keeps five verified Ember copies for each server. Cleanup runs after a successful copy, checks ownership and integrity, and leaves other files and local recovery snapshots alone.
+- Improved Forge and NeoForge version checks, legacy metadata parsing, Fabric loader libraries and Java selection, and Quilt dependency selection. Added safe handling for Windows ZIP paths in modpacks.
+- Added diagnostics for early startup exits and incompatible Java or client code. Graceful Minecraft shutdown allows two minutes for world saves and reports progress after 45 seconds.
+- Added [live modpack results](docs/MODPACK_TESTS.md) and repeatable tests for the release matrix and online backup rotation.
+
 ## 0.1.1 - 2026-12-13
 
 - Published Ember as an MIT-licensed Minecraft server manager with Windows installer and portable downloads, setup documentation, Windows CI, and a public provider contact. No catalog credentials or game files are bundled.

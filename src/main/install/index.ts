@@ -55,7 +55,7 @@ export class Installer implements InstallerService {
       if (archive) {
         progress('resolving', 10, 'Reading and validating the modpack manifest');
         const extracted = path.join(work, 'pack');
-        await extractZip(archive, extracted, { maxBytes: 12 * 1024 ** 3, maxEntries: 50_000 });
+        await extractZip(archive, extracted, { modpack: true, maxBytes: 12 * 1024 ** 3, maxEntries: 50_000 });
         const packRoot = await findPackRoot(extracted);
         const mrIndex = path.join(packRoot, 'modrinth.index.json'); const cfIndex = path.join(packRoot, 'manifest.json');
         if (await exists(mrIndex)) {
@@ -79,7 +79,7 @@ export class Installer implements InstallerService {
             const packFile = this.packFile(packVersion); const officialArchive = path.join(work, 'official-server.zip');
             await this.download(packFile, officialArchive, `https://www.curseforge.com/minecraft/modpacks/${request.projectId}`);
             const officialRoot = path.join(work, 'official');
-            await extractZip(officialArchive, officialRoot, { maxBytes: 16 * 1024 ** 3, maxEntries: 80_000 });
+            await extractZip(officialArchive, officialRoot, { modpack: true, maxBytes: 16 * 1024 ** 3, maxEntries: 80_000 });
             const content = await unwrapServerPack(officialRoot, { maxBytes: 16 * 1024 ** 3, maxEntries: 80_000 });
             if (content !== await findPackRoot(officialRoot)) warnings.push('Unwrapped the author\'s nested server archive using safe extraction. The official bundled server files take priority over the client manifest.');
             // Keep the author's config and assets. Launch files are independently regenerated from official loader metadata.

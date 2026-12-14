@@ -32,6 +32,69 @@ function driveFetch(remote:unknown,options:{existing?:boolean;location?:string;r
   }) as typeof fetch;
   return{fetcher,calls};
 }
+describe('verified upload retention',()=>{
+  const receipts=Array.from({length:7},(_,i)=>({
+    fileId:'file-'+i,backupId:'backup-'+i,serverId:'test',parentId:'folder',
+    bytes:32+i,md5:createHash('md5').update('contents'+i).digest('hex'),
+    createdAt:new Date(Date.UTC(2026,0,i+1)).toISOString(),
+  }));
+  function retention(change:(file:any,index:number)=>Response=(file)=>response(file,200,{etag:'version'})){
+    const moved:string[]=[];
+    const client=setup(async(url,init)=>{
+      const endpoint=new URL(String(url));
+      if(endpoint.hostname==='oauth2.googleapis.com'&&endpoint.pathname==='/revoke')return response({});
+      if(endpoint.pathname.endsWith('/files'))return response({files:[{id:'folder'}]});
+      const id=endpoint.pathname.split('/').at(-1)!;
+      const index=receipts.findIndex(x=>x.fileId===id);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const r=receipts[index];
+      if(init?.method==='PATCH'){
+        expect(JSON.parse(String(init.body))).toEqual({trashed:true});
+        expect(new Headers(init.headers).get('if-match')).toBe('version');
+        moved.push(id);
+        return response({id,trashed:true});
+      }
+      expect(init?.method??'GET').toBe('GET');
+      return change({id,parents:[r.parentId],trashed:false,mimeType:'application/zip',
+        appProperties:{emberBackupId:r.backupId,emberServerId:r.serverId,emberCreatedAt:r.createdAt},
+        size:String(r.bytes),md5Checksum:r.md5},index);
+    },{...credentials(),folderId:'root'}).client;
+    return {client,moved};
+  }
+  it('keeps five records even when the newest upload has a backdated clock',async()=>{
+    const {client,moved}=retention();
+    const result=await client.prune(receipts[0],[...receipts,receipts[3],{...receipts[4],fileId:'foreign',serverId:'other'}]);
+    expect(result).toEqual(['backup-2','backup-1']);
+    expect(moved).toEqual(['file-2','file-1']);
+  });
+  it.each(['moved','altered','missing','wrong owner','detached'])('does not count a %s item among the five safe copies',async mode=>{
+    const {client,moved}=retention((file,index)=>{
+      if(index===4){
+        if(mode==='moved')file.parents=['elsewhere'];
+        if(mode==='altered')file.md5Checksum='unknown';
+        if(mode==='missing')return response({},404);
+        if(mode==='wrong owner')file.appProperties.emberServerId='other';
+        if(mode==='detached')delete file.appProperties;
+      }
+      return response(file,200,{etag:'version'});
+    });
+    expect(await client.prune(receipts[6],receipts)).toEqual(['backup-0']);
+    expect(moved).toEqual(['file-0']);
+  });
+  it('never trashes anything if the new upload cannot be verified again',async()=>{
+    const {client,moved}=retention(file=>response({...file,trashed:true}));
+    await expect(client.prune(receipts[6],receipts)).rejects.toThrow('newest Drive backup');
+    expect(moved).toEqual([]);
+  });
+  it('stops cleanup on disconnect',async()=>{
+    const {client,moved}=retention((file,index)=>{
+      if(!index)void client.disconnect();
+      return response(file,200,{etag:'version'});
+    });
+    await expect(client.prune(receipts[6],receipts.slice(0,5))).rejects.toThrow();
+    expect(moved).toEqual([]);
+  });
+});
 describe('Google OAuth desktop flow',()=>{
   it('validates client setup and never returns client secrets or tokens in status',()=>{
     const {client}=setup(vi.fn() as typeof fetch);expect(()=>client.configure('invalid')).toThrow('Desktop');

@@ -10,13 +10,29 @@ const rules: Array<{
 }> = [
   {
     id: "eula",
-    pattern: /agree to the EULA|eula\.txt|EULA.*not.*accepted/i,
+    pattern: /agree to the EULA|failed to load eula\.txt|EULA.*not.*accepted/i,
     title: "Minecraft EULA needs acceptance",
     explanation:
       "The server will not start until you review and accept the Minecraft EULA.",
     suggestion: "Use Review EULA in the server controls.",
     confidence: "high",
     fix: "eula",
+  },
+  {
+    id: "legacy-forge-java",
+    pattern: /NoSuchMethodError:.*sun[./]security[./]util[./]ManifestEntryVerifier/i,
+    title: "Legacy Forge is incompatible with this Java update",
+    explanation: "This Forge build calls an older Java archive verification method that the current runtime no longer provides.",
+    suggestion: "Check the pack author's newer server releases for an updated Forge build. Keep a world backup before changing releases.",
+    confidence: "high",
+  },
+  {
+    id: "loader-bytecode",
+    pattern: /IllegalArgumentException: Unsupported class file major version \d+/i,
+    title: "The mod loader cannot read this Java version",
+    explanation: "The loader or a mod includes an older bytecode reader that cannot process the selected Java classes.",
+    suggestion: "Retry with the managed Java version for this pack. Check the pack author's loader requirements before updating.",
+    confidence: "high",
   },
   {
     id: "java",
@@ -53,13 +69,21 @@ const rules: Array<{
   {
     id: "client",
     pattern:
-      /Attempted to load class.*for invalid dist DEDICATED_SERVER|Cannot load class.*environment type SERVER|NoClassDefFoundError.*net\/minecraft\/client/i,
+      /Attempted to load class.*for invalid dist DEDICATED_SERVER|Cannot load class.*environment type SERVER|(?:NoClassDefFoundError|ClassNotFoundException).*net[./]minecraft[./](?:client[./]|class_(?:310|746|1044)\b)/i,
     title: "A client mod reached the server",
     explanation:
       "A mod is trying to use classes that exist only in the Minecraft client.",
     suggestion:
       "Inspect the named mod and remove its server installation. Keep it in the client pack if needed.",
     confidence: "high",
+  },
+  {
+    id: "first-world-restart",
+    pattern: /you should only ever see this error message once per world/i,
+    title: "A mod requested a restart for this world",
+    explanation: "A first-run world check asked the server to stop after initializing its files.",
+    suggestion: "Let the process finish saving, then start the same server again. Check the mod's log if it repeats.",
+    confidence: "medium",
   },
   {
     id: "dependency",

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ModMetadata } from '../../shared/types';
 
 /** Values actually present in the class annotation; omitted Java defaults stay omitted. */
@@ -345,10 +346,29 @@ const isMetadata = (value: CoreValue): value is MetadataValue => !!value && type
  * Dynamic getters, branches, unknown metadata mutations, and unsupported code stay unknown.
  * This describes a candidate container; only an actual runtime proves registration.
  */
-export function parseLegacyCoreContainerClass(data: Buffer, file: string, expectedClassName?: string): ModMetadata | undefined {
+export function legacyMixinBridge(classes: Map<string, Buffer>): boolean {
+  const tweaker = 'org/spongepowered/asm/launch/MixinTweaker';
+  const agent = 'org/spongepowered/asm/launch/platform/MixinPlatformAgentFMLLegacy';
+  const launcher = classes.get(tweaker+'.class'), platform = classes.get(agent+'.class');
+  if (!launcher || !platform) return false;
+  const entry = coreClass(launcher), bridge = coreClass(platform);
+  return entry.className === tweaker && entry.interfaces.includes('net/minecraft/launchwrapper/ITweaker') &&
+    bridge.className === agent && bridge.methods.some(method => method.name === 'injectCorePlugin' &&
+      method.descriptor === '()Lnet/minecraft/launchwrapper/ITweaker;' && method.code) &&
+    platform.includes('FMLCorePlugin') && platform.includes('loadCoreMod');
+}
+
+export function parseLegacyCoreContainerClass(data: Buffer, file: string, expectedClassName?: string, spongeArtifact?: Buffer): ModMetadata | undefined {
   const parsed = coreClass(data), owner = 'net/minecraftforge/fml/common/ModMetadata', dummy = 'net/minecraftforge/fml/common/DummyModContainer';
   if (expectedClassName && parsed.className.replaceAll('/', '.') !== expectedClassName) return undefined;
-  if (parsed.superName !== dummy || parsed.methods.some(method => ['getMetadata', 'getModId', 'getName', 'getVersion', 'getRequirements', 'getDependencies', 'getDependants', 'acceptableMinecraftVersionRange', 'bindMetadata'].includes(method.name))) return undefined;
+  if (parsed.superName !== dummy || parsed.methods.some(method => ['getMetadata', 'getModId', 'getName', 'getVersion', 'getDependencies', 'getDependants', 'acceptableMinecraftVersionRange', 'bindMetadata'].includes(method.name))) return undefined;
+  // Only the inspected 9.4 container and companion implement the known optional
+  // SpongeForge version guard. Do not guess dynamic requirements in other builds.
+  // CleanroomMC/MixinBooter tag 9.4, MixinBooterPlugin.java lines 133–167.
+  const dynamic = parsed.methods.some(method => method.name === 'getRequirements');
+  if (dynamic && (!spongeArtifact || parsed.className !== 'zone/rong/mixinbooter/MixinBooterPlugin$Container' ||
+    createHash('sha256').update(data).digest('hex') !== '96a2a74da6e6dcc9a90dbd012b44a2377802015d850effea0c73c6633e899365' ||
+    createHash('sha256').update(spongeArtifact).digest('hex') !== '99ba9fd04b8897379e8dad516abdf4c0afe0af46782b72ea4e7d603276de2a62')) return undefined;
   const method = parsed.methods.find(item => item.name === '<init>' && item.descriptor === '()V'); if (!method?.code || method.handlers) return undefined;
   const instructions = coreInstructions(method.code); if (!instructions?.length || instructions.some(item => item.target !== undefined)) return undefined;
   const stack: CoreValue[] = [], locals = new Map<number, CoreValue>([[0, THIS]]); let metadata: MetadataValue | undefined, returned = false;
@@ -367,7 +387,15 @@ export function parseLegacyCoreContainerClass(data: Buffer, file: string, expect
     else if (opcode === 187) { const type = parsed.classAt(operand!); stack.push(type === owner ? { metadata: true, fields: new Map(), tainted: false } satisfies MetadataValue : UNKNOWN); }
     else if (opcode === 189) { pop(); parsed.classAt(operand!); stack.push(UNKNOWN); }
     else if (opcode === 83) { const value = pop(); pop(); pop(); if (isMetadata(value)) value.tainted = true; }
-    else if (opcode === 181) {
+    else if (opcode === 178) {
+      const member = parsed.member(operand!);
+      if (member.descriptor !== 'Lorg/apache/logging/log4j/Logger;') return undefined;
+      stack.push(UNKNOWN);
+    } else if (opcode === 180) {
+      const member = parsed.member(operand!);
+      if (!isMetadata(pop()) || member.owner !== owner || member.name !== 'authorList' || member.descriptor !== 'Ljava/util/List;') return undefined;
+      stack.push(UNKNOWN);
+    } else if (opcode === 181) {
       const member = parsed.member(operand!), value = pop(), target = pop();
       if (isMetadata(value)) value.tainted = true;
       if (isMetadata(target)) {
@@ -389,5 +417,5 @@ export function parseLegacyCoreContainerClass(data: Buffer, file: string, expect
   if (!returned || !metadata || metadata.tainted) return undefined;
   const id = metadata.fields.get('modId'), name = metadata.fields.get('name'), version = metadata.fields.get('version');
   if (typeof id !== 'string' || !id || id.length > 64 || (name !== undefined && typeof name !== 'string') || (version !== undefined && typeof version !== 'string')) return undefined;
-  return { id, name: typeof name === 'string' && name ? name : id, version: typeof version === 'string' && version ? version : 'unknown', loader: 'forge', environment: 'unknown', depends: {}, breaks: {}, provides: [], file };
+  return { id, name: typeof name === 'string' && name ? name : id, version: typeof version === 'string' && version ? version : 'unknown', loader: 'forge', environment: 'unknown', depends: {}, ...(dynamic ? {optionalDependencies:{spongeforge:'[7.4.8,)'}} : {}), breaks: {}, provides: [], file };
 }

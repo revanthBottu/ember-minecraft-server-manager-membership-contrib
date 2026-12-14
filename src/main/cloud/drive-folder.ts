@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { safePath } from '../files/safety';
+import type { BackupRecord } from '../../shared/types';
 
 export interface DriveFolderIdentity {
   path: string; realPath: string; dev: string; ino: string;
@@ -13,6 +14,14 @@ export interface DriveFolderCandidate { path: string; label: string; recognized:
 export interface DriveFolderStatus { installed: boolean; running: boolean; clientPath?: string; candidates: DriveFolderCandidate[]; }
 export interface DriveFolderCopy { source: string; backupId: string; serverId: string; folder: DriveFolderIdentity; }
 export interface DriveFolderCopyResult { path: string; sha256: string; bytes: number; }
+/** A local record of an Ember copy. Keep these independently of local ZIP retention. */
+export interface DriveFolderReceipt extends DriveFolderCopyResult { backupId: string; serverId: string; createdAt: string; }
+export const DRIVE_FOLDER_RETENTION = 5;
+export function driveFolderReceipt(backup: BackupRecord): DriveFolderReceipt | undefined {
+  if (!backup.driveSync || backup.reason !== 'cloud') return undefined;
+  return { backupId: backup.id, serverId: backup.serverId, path: backup.driveSync.path,
+    sha256: backup.driveSync.sha256, createdAt: backup.createdAt, bytes: backup.size };
+}
 const execFileAsync = promisify(execFile);
 const MAX_BYTES = 128 * 1024 ** 3;
 const myDriveNames = new Set(['my drive', 'meine ablage', 'mi unidad', 'mon drive', 'il mio drive', 'meu drive', 'mijn drive', 'mój dysk', 'мoй диск', 'мой диск', 'マイドライブ', '내 드라이브', '我的云端硬盘', '我的雲端硬碟']);
@@ -21,6 +30,28 @@ const within = (parent: string, child: string) => { const relative = path.relati
 const sameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 const quoted = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const cancelled = (signal: AbortSignal) => { if (signal.aborted) throw new Error('Google Drive folder copy was cancelled.'); };
+const validId = (id: string) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+const serverKey = (folder: DriveFolderIdentity, serverId: string) => path.join(folder.path, 'Ember Backups', serverId).toLowerCase();
+
+/** Neither a UUID filename nor installation metadata inside a ZIP proves Ember created that copy. */
+function managedCopies(folder: DriveFolderIdentity, serverId: string, receipts: DriveFolderReceipt[]) {
+  const managed = new Map<string, DriveFolderReceipt>();
+  for (const receipt of receipts) {
+    if (!receipt || receipt.serverId !== serverId || !validId(receipt.backupId) ||
+        !Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || receipt.bytes > MAX_BYTES ||
+        typeof receipt.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.sha256) ||
+        typeof receipt.createdAt !== 'string' || !Number.isFinite(Date.parse(receipt.createdAt)) ||
+        typeof receipt.path !== 'string' || !path.isAbsolute(receipt.path)) continue;
+    const expected = path.join(folder.path, 'Ember Backups', serverId, `${receipt.backupId}.zip`);
+    if (!samePath(expected, receipt.path)) continue;
+    const key = receipt.backupId.toLowerCase(), previous = managed.get(key);
+    if (previous && (previous.sha256 !== receipt.sha256 || previous.bytes !== receipt.bytes)) {
+      throw new Error('Conflicting Google Drive backup records. Older copies were preserved.');
+    }
+    if (!previous) managed.set(key, { ...receipt, path: expected });
+  }
+  return [...managed.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.backupId.localeCompare(a.backupId));
+}
 
 async function powerShell(script: string): Promise<string> {
   const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -88,6 +119,9 @@ export class DriveFolderClient {
   private controller = new AbortController();
   private closing = false;
   private active = new Set<string>();
+  // Reopening the five newest streamed files on every backup can force large downloads.
+  // Reuse a successful read only for unchanged survivor files, never for a deletion.
+  private verified = new Map<string, { info: BigIntStats; sha256: string }>();
   constructor(private options: { protectedRoots: () => string[] }) {}
   status(): Promise<DriveFolderStatus> { return discover(); }
   private async rejectOverlap(selected: { path: string; realPath: string }) {
@@ -150,9 +184,9 @@ export class DriveFolderClient {
   async copy(input: DriveFolderCopy, progress?: (bytes: number, total: number) => void, externalSignal?: AbortSignal): Promise<DriveFolderCopyResult> {
     const signal = externalSignal ? AbortSignal.any([externalSignal, this.controller.signal]) : this.controller.signal;
     cancelled(signal); if (this.closing) throw new Error('Application is shutting down.');
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(input.serverId) || !/^[a-zA-Z0-9_-]{1,128}$/.test(input.backupId)) throw new Error('Invalid backup identity.');
-    const key = `${path.resolve(input.folder.path).toLowerCase()}|${input.serverId}|${input.backupId}`;
-    if (this.active.has(key)) throw new Error('This backup is already being copied to Google Drive.');
+    if (!validId(input.serverId) || !validId(input.backupId)) throw new Error('Invalid backup identity.');
+    const key = serverKey(input.folder, input.serverId);
+    if (this.active.has(key)) throw new Error('A Google Drive backup operation is already in progress for this server.');
     this.active.add(key);
     let temporary: string | undefined, owned: BigIntStats | undefined;
     let source: Awaited<ReturnType<typeof fs.open>> | undefined, output: Awaited<ReturnType<typeof fs.open>> | undefined;
@@ -172,9 +206,17 @@ export class DriveFolderClient {
       temporary = await safePath(input.folder.path, `${relativeDirectory}/.${input.backupId}.${randomUUID()}.partial`);
       output = await fs.open(temporary, 'wx'); owned = await output.stat({ bigint: true });
       const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(1024 * 1024); let bytes = 0;
+      // The open handles cannot follow a remounted path. Limit expensive DriveFS
+      // marker reads during streaming, then recheck unconditionally before commit.
+      let nextIdentityCheck = 0;
       progress?.(0, Number(before.size));
       while (true) {
-        cancelled(signal); await this.validate(input.folder); await safePath(input.folder.path, relativeDirectory);
+        cancelled(signal);
+        if (performance.now() >= nextIdentityCheck) {
+          await this.validate(input.folder); await safePath(input.folder.path, relativeDirectory);
+          cancelled(signal);
+          nextIdentityCheck = performance.now() + 1_000;
+        }
         const { bytesRead } = await source.read(buffer, 0, buffer.length, bytes); if (!bytesRead) break;
         if (bytes + bytesRead > Number(before.size) || bytes + bytesRead > MAX_BYTES) throw new Error('The source backup grew during copying.');
         let written = 0;
@@ -210,6 +252,89 @@ export class DriveFolderClient {
       this.active.delete(key);
     }
   }
+  /**
+   * Run only after a successful handoff. Returns IDs whose managed copies were
+   * removed or already missing. Unrecorded, modified and foreign files are never
+   * counted or removed. The caller retains receipts on interruption for retry.
+   */
+  async prune(folder: DriveFolderIdentity, serverId: string, receipts: DriveFolderReceipt[], externalSignal?: AbortSignal, latestBackupId?: string): Promise<string[]> {
+    if (!validId(serverId)) throw new Error('Invalid backup identity.');
+    const signal = externalSignal ? AbortSignal.any([externalSignal, this.controller.signal]) : this.controller.signal;
+    cancelled(signal);
+    const key = serverKey(folder, serverId);
+    if (this.active.has(key)) throw new Error('A Google Drive backup operation is already in progress for this server.');
+    this.active.add(key);
+    try {
+      const candidates = managedCopies(folder, serverId, receipts);
+      if (latestBackupId !== undefined) {
+        // A corrected system clock must not immediately expire the newly verified handoff.
+        const latest = candidates.findIndex(receipt => receipt.backupId === latestBackupId);
+        if (latest < 0) throw new Error('The latest Google Drive backup could not be identified. Older copies were preserved.');
+        candidates.unshift(...candidates.splice(latest, 1));
+      }
+      await this.validate(folder); cancelled(signal);
+      const serverPath = await safePath(folder.path, `Ember Backups/${serverId}`);
+      const initial = await directory(serverPath);
+      const revalidate = async () => {
+        cancelled(signal); await this.validate(folder);
+        const current = await directory(serverPath);
+        if (initial.dev !== current.dev || initial.ino !== current.ino || !samePath(initial.realPath, current.realPath)) {
+          throw new Error('The Google Drive server backup folder changed during cleanup.');
+        }
+        cancelled(signal);
+      };
+      const removed: string[] = [];
+      const present: { receipt: DriveFolderReceipt; info: BigIntStats }[] = [];
+      for (const receipt of candidates) {
+        cancelled(signal);
+        const file = await checkedPath(receipt.path);
+        const info = await fs.lstat(file, { bigint: true }).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (!info) { removed.push(receipt.backupId); continue; }
+        if (info.isFile() && !info.isSymbolicLink() && info.nlink <= 1n && info.size === BigInt(receipt.bytes)) present.push({ receipt, info });
+      }
+      if (latestBackupId !== undefined && present[0]?.receipt.backupId !== latestBackupId) {
+        throw new Error('The latest Google Drive backup is missing or changed. Older copies were preserved.');
+      }
+      if (present.length > DRIVE_FOLDER_RETENTION) {
+        const survivors: typeof present = [];
+        for (const candidate of present) {
+          const { receipt, info } = candidate;
+          const expiring = survivors.length === DRIVE_FOLDER_RETENTION;
+          const cached = this.verified.get(receipt.path);
+          const sha256 = !expiring && cached && sameFile(info, cached.info)
+            ? cached.sha256 : await this.digest(receipt.path, receipt.bytes, signal);
+          if (sha256 !== receipt.sha256) {
+            if (receipt.backupId === latestBackupId) throw new Error('The latest Google Drive backup changed. Older copies were preserved.');
+            continue;
+          }
+          if (!expiring) { survivors.push(candidate); continue; }
+          // Before unlinking a single file, prove all five newer copies still exist
+          // in the originally selected folder and no candidate changed mid-check.
+          await revalidate();
+          for (const survivor of survivors) {
+            if (!sameFile(survivor.info, await fs.lstat(await checkedPath(survivor.receipt.path), { bigint: true }))) {
+              throw new Error('A newer Google Drive backup changed. Older copies were preserved.');
+            }
+          }
+          await revalidate();
+          const file = await checkedPath(receipt.path);
+          const final = await fs.lstat(file, { bigint: true });
+          if (!final.isFile() || final.isSymbolicLink() || final.nlink > 1n || !sameFile(info, final)) {
+            throw new Error('The Google Drive backup changed during cleanup.');
+          }
+          cancelled(signal);
+          await fs.unlink(file);
+          this.verified.delete(file);
+          removed.push(receipt.backupId);
+        }
+      }
+      await revalidate();
+      return removed;
+    } finally { this.active.delete(key); }
+  }
   private async digest(file: string, expected: number, signal: AbortSignal): Promise<string> {
     cancelled(signal); const checked = await checkedPath(file), before = await fs.lstat(checked, { bigint: true });
     if (!before.isFile() || before.isSymbolicLink() || before.size !== BigInt(expected)) throw new Error('An existing Google Drive backup has a different size or is unsafe. It was not overwritten.');
@@ -219,7 +344,12 @@ export class DriveFolderClient {
       const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(1024 * 1024); let bytes = 0;
       while (true) { cancelled(signal); const { bytesRead } = await handle.read(buffer, 0, buffer.length, bytes); if (!bytesRead) break; bytes += bytesRead; if (bytes > expected) throw new Error('Google Drive backup changed during verification.'); hash.update(buffer.subarray(0, bytesRead)); }
       if (bytes !== expected || !sameFile(before, await handle.stat({ bigint: true })) || !sameFile(before, await fs.lstat(await checkedPath(file), { bigint: true }))) throw new Error('Google Drive backup changed during verification.');
-      return hash.digest('hex');
+      const sha256 = hash.digest('hex');
+      if (file.endsWith('.zip')) {
+        this.verified.set(file, { info: before, sha256 });
+        if (this.verified.size > 256) this.verified.delete(this.verified.keys().next().value!);
+      }
+      return sha256;
     } finally { await handle.close(); }
   }
 }

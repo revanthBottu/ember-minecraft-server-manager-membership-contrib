@@ -68,6 +68,99 @@ async function setup() {
   store.put("server", server.id, server);
   return server;
 }
+describe('Managed server deletion and recovery',()=>{
+  it('recovers offline with a fresh port and EULA, leaving automatic launch and remote access off',async()=>{
+    const s=await setup();
+    store!.put('server',s.id,{...s,status:'stopped',eulaAccepted:true,autoStart:true,autoRestart:true,runtimeVerified:true});
+    await fs.writeFile(path.join(s.directory,'server.properties'),'server-ip=0.0.0.0\nenable-rcon=true\nenable-query=true\nonline-mode=false\n');
+    await fs.writeFile(path.join(s.directory,'eula.txt'),'eula=true\n');
+    await service!.invoke('server.delete',{id:s.id,confirmation:s.name});
+    const b=store!.backups(s.id)[0];
+    store!.put('server','other',{...s,id:'other',directory:path.join(root,'servers','other')});
+    await service!.invoke('backup.restore',{id:b.id,confirmation:s.name});
+    const restored=store!.server(s.id);
+    expect(restored).toMatchObject({status:'awaiting-eula',eulaAccepted:false,autoStart:false,autoRestart:false,runtimeVerified:false,port:25566});
+    expect(parseProperties(await fs.readFile(path.join(restored.directory,'server.properties'),'utf8'))).toMatchObject({
+      'server-port':'25566','server-ip':'127.0.0.1','enable-rcon':'false','enable-query':'false','online-mode':'true',
+    });
+    expect(await fs.readFile(path.join(restored.directory,'eula.txt'),'utf8')).toBe('eula=false\n');
+    expect(store!.get('archived-server',s.id)).toBeUndefined();
+  });
+  it('leaves a corrupt restore archived and allows retry from the intact ZIP',async()=>{
+    const s=await setup();
+    await service!.invoke('server.delete',{id:s.id,confirmation:s.name});
+    const b=store!.backups(s.id)[0],bytes=await fs.readFile(b.path);
+    await fs.writeFile(b.path,bytes.subarray(0,18));
+    const restore=()=>service!.invoke('backup.restore',{id:b.id,confirmation:s.name});
+    await expect(restore()).rejects.toThrow();
+    expect(store!.servers()).toHaveLength(0);
+    expect(store!.get('archived-server',s.id)).toBeTruthy();
+    expect(await fs.readdir(path.dirname(s.directory))).toEqual([]);
+    await fs.writeFile(b.path,bytes);
+    await restore();
+    expect(store!.server(s.id)).toMatchObject({port:25565});
+  });
+  it('never replaces an existing folder on recovery',async()=>{
+    const s=await setup();
+    await service!.invoke('server.delete',{id:s.id,confirmation:s.name});
+    await fs.mkdir(s.directory);
+    const file=path.join(s.directory,'new-world.dat');
+    await fs.writeFile(file,'new data');
+    await expect(service!.invoke('backup.restore',{id:store!.backups(s.id)[0].id,confirmation:s.name})).rejects.toThrow('already exists');
+    expect(await fs.readFile(file,'utf8')).toBe('new data');
+    expect(store!.servers()).toHaveLength(0);
+  });
+  it('restores both database and files when publishing the archive fails',async()=>{
+    const s=await setup();
+    const file=path.join(s.directory,'world.dat');
+    await fs.writeFile(file,'survive');
+    const original=store!.archiveServer.bind(store);
+    vi.spyOn(store!,'archiveServer').mockImplementationOnce(server=>{
+      const spy=vi.spyOn(fsSync,'renameSync').mockImplementationOnce(()=>{throw new Error('simulated persistence failure')});
+      try{original(server);}finally{spy.mockRestore();}
+    });
+    await expect(service!.invoke('server.delete',{id:s.id,confirmation:s.name})).rejects.toThrow('simulated persistence failure');
+    expect(store!.server(s.id).name).toBe(s.name);
+    expect(store!.get('archived-server',s.id)).toBeUndefined();
+    expect(await fs.readFile(file,'utf8')).toBe('survive');
+    expect(await fs.readdir(path.dirname(s.directory))).toEqual([s.id]);
+    expect(store!.backups(s.id)).toHaveLength(1);
+  });
+  it('does not remove files if the final snapshot cannot be written',async()=>{
+    const s=await setup();
+    await fs.writeFile(path.join(root,'backups'),'blocked destination').catch(async()=>{
+      await fs.rmdir(path.join(root,'backups'));await fs.writeFile(path.join(root,'backups'),'blocked destination');
+    });
+    await expect(service!.invoke('server.delete',{id:s.id,confirmation:s.name})).rejects.toThrow();
+    expect(store!.server(s.id).name).toBe(s.name);
+    expect(await fs.readFile(path.join(s.directory,'server.properties'),'utf8')).toContain('unknown-property');
+  });
+  it('forbids nested managed roots and directory links even when the name matches',async()=>{
+    const s=await setup();
+    store!.put('server','child',{...s,id:'child',directory:path.join(s.directory,'servers','child')});
+    await expect(service!.invoke('server.delete',{id:s.id,confirmation:s.name})).rejects.toThrow('inside this server');
+    store!.remove('server','child');
+    const external=path.join(root,'external');
+    await fs.rename(s.directory,external);
+    await fs.symlink(external,s.directory,'junction');
+    await expect(service!.invoke('server.delete',{id:s.id,confirmation:s.name})).rejects.toThrow(/junction|link|directory/);
+    expect(await fs.readFile(path.join(external,'server.properties'),'utf8')).toContain('unknown-property');
+  });
+  it('removes only its own failed staging area and related installation state',async()=>{
+    const s=await setup();
+    await fs.rename(s.directory,path.join(root,'servers','.ember-install-'+s.id));
+    const other=path.join(root,'servers','.ember-install-unrelated');
+    await fs.mkdir(other);
+    store!.put('server',s.id,{...s,status:'failed'});
+    store!.put('request',s.id,{kind:s.kind});
+    store!.put('job','failed-job',{id:'failed-job',serverId:s.id,status:'failed'});
+    store!.put('drive-state',s.id,{serverId:s.id,status:'waiting'});
+    await service!.invoke('server.delete',{id:s.id,confirmation:s.name});
+    expect(await fs.readdir(path.dirname(s.directory))).toEqual([path.basename(other)]);
+    expect(store!.jobs()).toHaveLength(0);
+    for(const kind of ['server','request','drive-state','mods','archived-server'])expect(store!.get(kind,s.id)).toBeUndefined();
+  });
+});
 describe("SQLite persistence", () => {
   it.skipIf(process.platform !== 'win32')('preserves atomic database replacement through a temporary Windows lock', async () => {
     await setup();
@@ -192,6 +285,16 @@ describe("Properties and IPC validation", () => {
         port: 10,
       }),
     ).toThrow());
+  it.each([
+    ['java.lang.IllegalArgumentException: Unsupported class file major version 69','loader-bytecode'],
+    ['java.lang.NoSuchMethodError: sun.security.util.ManifestEntryVerifier.<init>(Ljava/util/jar/Manifest;)V','legacy-forge-java'],
+    ['Caused by: java.lang.NoClassDefFoundError: net/minecraft/class_746','client'],
+    ['java.lang.ClassNotFoundException: net.minecraft.class_1044','client'],
+    ['You should only ever see this error message once per world.','first-world-restart'],
+  ])('reports the observed startup failure %s',(sample,id)=>{
+    expect(diagnose(['Reading eula.txt',sample])[0]).toMatchObject({id,evidence:sample});
+    expect(diagnose(['ClassNotFoundException: net.minecraft.class_3100'])).toHaveLength(0);
+  });
   it("explains errors with evidence rather than certainty", () => {
     const d = diagnose(["MixinApplyError: test mixin failed"]);
     expect(d[0].confidence).toBe("medium");

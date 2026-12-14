@@ -1,5 +1,25 @@
 ﻿# Test evidence
 
+## 0.1.2 live checks on Windows x64, December 14, 2026
+
+The [modpack results](docs/MODPACK_TESTS.md) give the project, exact version, loader, Java version and outcome for each test. Runtime checks used isolated test instances with explicit consent for the Minecraft EULA.
+
+- **101 distinct releases passed** across 156 projects and 188 attempts. There were 73 Modrinth and 28 CurseForge passes across 18 Minecraft versions. The 55 unresolved releases are listed separately. These runs took place during development, with targeted reruns of affected packs after fixes. They were not all repeated against the final portable binary.
+- **730 Vitest checks across 42 files** and **six Playwright desktop workflows** passed on the final source. TypeScript and the production build passed. The tested workflows include deletion, failed installations, restoration after a rename, Drive settings, startup preferences, EULA controls and graceful shutdown.
+- **53 packaged executable checks** passed, including six Drive copies across a restart, retention of the latest five and preservation of an unrelated file. The actual **portable launcher passed 36 checks**. The NSIS installer was built and hashed. Install and uninstall were not exercised on the host. Both Windows binaries are unsigned.
+- `tests/live-verified-mods.ts` cloned a mixed-provider Fabric fixture. Adding CurseForge Waystones and Modrinth Lithium, disabling Lithium, and removing its disabled JAR passed with runtime validation. The harness checked that the source installation stayed unchanged.
+- Seven generated ZIPs went through Ember into a dedicated folder on a real Google Drive for desktop account. A separate Drive listing first showed copies 1–5, then exactly 3–7. Each remote size and SHA-256 checksum matched. The test retained one local snapshot, checked the restored revision files and removed its test folder afterward.
+- `tests/live-drive-rolling.ts` used an isolated local destination and a real Minecraft 1.21.1 server. Five manual Drive backups and one backup fired by the five-minute scheduler completed under the same Java process. All 262 status probes succeeded. The latest five ZIPs remained, with one local snapshot. The latest ZIP contained the expected revision and a nonempty world save. The server exited normally after the test.
+- The remote check used small synthetic archives. The running-server check measured capture and rotation on the local filesystem. Google Drive for desktop controls the subsequent upload and remote availability. Direct API retention uses simulated Google HTTP responses in the tests.
+
+### Repeat the live matrix
+
+On an isolated Windows test machine, install the development dependencies. Review the [Minecraft EULA](https://www.minecraft.net/en-us/eula) before running any server. The harness requires an explicit acceptance record for isolated tests in `.local/consent/minecraft-eula.json`. See `tests/live-server-runtimes.ts` for the consent format. Provide a personal CurseForge key through the process environment for the CurseForge entries. Keep all credentials out of source control.
+
+Run `node --import tsx tests/live-modpack-runs.ts --verified` from the repository root. This runs third-party Java code and can download many gigabytes. Only run packs you trust. The default is two concurrent tests. Set `EMBER_TEST_PACK_JOBS=1` to run serially or `EMBER_TEST_PACK_TARGET` to limit the number of successes. The harness writes private results in `.local/hundred/verified-runs.json` and skips previously attempted projects on resume. Move that file aside for a complete rerun. The release list contains public identifiers and measurements only.
+
+## Earlier 0.1.1 checks
+
 Recorded for v0.1.1 on 2026-12-13 on Windows x64. Test profiles, downloaded artifacts, raw reports and isolated worlds are excluded from version control and release packages. Installation, metadata checks, a running server and a restorable backup are tracked separately. The results below describe completed validation; the release-artifact section distinguishes the initial build from the publication rebuild.
 
 ## Source and desktop validation

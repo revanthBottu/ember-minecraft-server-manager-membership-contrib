@@ -188,14 +188,18 @@ test('Drive folder UI copies an isolated backup and reports sync pending without
     });
   }
   await expect(settings.locator('.drive-linked-folder')).toContainText(destination);
+  await expect(settings).toContainText('latest 5 backups per server');
   await expect(settings.locator('.drive-folder-warning')).toContainText('only verifies the local copy');
   await settings.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(screenshots,'29-drive-folder-linked.png'),animations:'disabled'});
   await page.getByRole('button',{name:'Backups',exact:true}).click();
   const backups=page.getByRole('region',{name:'Google Drive backups',exact:true});
+  await expect(backups).toContainText('latest 5 backups per server');
   const row=backups.locator('.drive-backup-row').filter({hasText:server.name});
   await row.getByRole('button',{name:'Back up',exact:true}).click();
   await expect(row).toContainText('Copied / sync pending',{timeout:30000});
   await expect(row).toContainText('Last copied');await expect(row).not.toContainText('Last uploaded');
+  await expect(backups).toContainText('Automatic backups paused');
+  await expect(row).not.toContainText('Next:');
   await expect(row).toContainText('Cloud completion is not confirmed by Ember.');
   const status=await page.evaluate(()=>window.ember.invoke('drive.status',undefined));
   expect(status.mode).toBe('desktop');expect(status.email).toBeUndefined();
@@ -215,6 +219,129 @@ test('Drive folder UI copies an isolated backup and reports sync pending without
   expect((await page.evaluate(()=>window.ember.invoke('drive.status',undefined))).connected).toBe(false);
   expect(await fs.readFile(copied.copyPath!)).toEqual(archive);expect(await fs.readFile(original.path)).toEqual(archive);
   expect(await page.evaluate(async serverId=>(await window.ember.invoke('server.get',{id:serverId})).server.eulaAccepted,id)).toBe(false);
+});
+
+test('server deletion needs an exact name and keeps restorable backups across a rename', async () => {
+  test.setTimeout(90000);
+  const root = path.resolve('.local/e2e', randomUUID());
+  const id = randomUUID(), failedId = randomUUID();
+  const directory = path.join(root, 'servers', id);
+  const world = path.join(directory, 'world', 'level.dat');
+  await fs.mkdir(path.dirname(world), { recursive: true });
+  await fs.writeFile(world, 'world before rename');
+  await fs.writeFile(path.join(directory, 'server.properties'), 'server-port=25685\nserver-ip=127.0.0.1\nlevel-name=world\n');
+  const store = await Store.open(root, path.resolve('node_modules/sql.js/dist/sql-wasm.wasm'));
+  const server: ServerRecord = {
+    id, name: 'Pine Valley', directory, kind: 'vanilla', minecraftVersion: '1.21.1',
+    status: 'stopped', port: 25685, minMemory: 1024, maxMemory: 2048,
+    eulaAccepted: false, createdAt: new Date().toISOString(), runtimeVerified: false, jvmArgs: []
+  };
+  const failed: ServerRecord = { ...server, id: failedId, name: 'Interrupted install', status: 'failed',
+    port: 25686, directory: path.join(root, 'servers', failedId), error: 'Synthetic interrupted download' };
+  store.put('server',id,server);
+  store.put('server',failedId,failed);
+  store.put('settings','app',{onboardingComplete:true,googleDriveBackupEnabled:false});
+  store.close();
+  await launch(root);
+  await desktop.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1000,720));
+  const dialog = page.getByRole('dialog', {name:'Delete server?',exact:true});
+  const confirmation = dialog.getByRole('textbox',{name:'Type the server name to confirm'});
+  const remove = dialog.getByRole('button',{name:'Delete server',exact:true});
+  await page.getByRole('button',{name:'My Servers',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Delete Interrupted install',exact:true})).toBeVisible();
+  await noHorizontalOverflow();
+  await screenshot('32-delete-server-cards.png');
+  await page.getByRole('button',{name:'Delete Pine Valley',exact:true}).click();
+  await expect(dialog).toContainText('Pine Valley');
+  await expect(dialog).toContainText('Google Drive copies are kept');
+  await expect(remove).toBeDisabled();
+  await confirmation.fill('pine valley');
+  await expect(remove).toBeDisabled();
+  await expect(dialog).toContainText('must match exactly');
+  await confirmation.fill(server.name);
+  await expect(remove).toBeEnabled();
+  await screenshot('33-delete-server-confirm.png');
+  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await fs.readFile(world,'utf8')).toBe('world before rename');
+  // Simulate lifecycle events arriving while confirmation is open. Never start a JVM here.
+  await page.getByRole('button',{name:'Delete Pine Valley',exact:true}).click();
+  await confirmation.fill(server.name);
+  const emitStatus = (status: ServerRecord['status']) => desktop.evaluate(({BrowserWindow}, data) => {
+    BrowserWindow.getAllWindows()[0].webContents.send('ember:event', { type: 'server', data });
+  }, { ...server, status });
+  await emitStatus('running');
+  await expect(dialog.getByRole('button',{name:'Stop server',exact:true})).toBeVisible();
+  await expect(remove).toHaveCount(0);
+  await emitStatus('installing');
+  await expect(dialog).toContainText('Wait for the installation to finish');
+  await expect(remove).toBeDisabled();
+  await emitStatus('stopped');
+  await expect(confirmation).toHaveValue('');
+  await expect(remove).toBeDisabled();
+  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+  const old = await page.evaluate(async serverId => window.ember.invoke('backup.create',{serverId,name:'Before rename'}), id);
+  const originalArchive = await fs.readFile(old.path);
+  await fs.writeFile(world,'world after rename');
+  await page.getByRole('button',{name:server.name,exact:true}).click();
+  await expect(page.locator('.server-header').getByRole('button',{name:'Delete server',exact:true})).toBeVisible();
+  await screenshot('34-delete-server-header.png');
+  await page.getByRole('tab',{name:'Settings',exact:true}).click();
+  await page.getByLabel('Server name',{exact:true}).fill('Pine Valley II');
+  await page.getByRole('button',{name:'Save server settings',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Pine Valley II',exact:true})).toBeVisible();
+  await page.locator('.danger-zone').getByRole('button',{name:'Delete server',exact:true}).click();
+  await expect(confirmation).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.locator('.server-header').getByRole('button',{name:'Delete server',exact:true}).click();
+  await confirmation.fill('Pine Valley II');
+  // A file occupying the isolated backup directory simulates a failed safety snapshot.
+  const backupFolder = path.dirname(old.path);
+  const aside = path.join(root,'backups',randomUUID());
+  await fs.rename(backupFolder,aside);
+  try {
+    await fs.writeFile(backupFolder,'isolated test blocker',{flag:'wx'});
+    await remove.click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect(remove).toBeEnabled();
+    expect(await fs.readFile(world,'utf8')).toBe('world after rename');
+  } finally {
+    await fs.unlink(backupFolder);
+    await fs.rename(aside,backupFolder);
+  }
+  await remove.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'My servers',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Delete Pine Valley II',exact:true})).toHaveCount(0);
+  await expect(fs.stat(directory)).rejects.toMatchObject({code:'ENOENT'});
+  expect(await fs.readFile(old.path)).toEqual(originalArchive);
+  const preserved = await page.evaluate(async serverId => (await window.ember.invoke('app.bootstrap',undefined)).backups.filter(b => b.serverId === serverId),id);
+  expect(preserved.some(b=>b.reason==='pre-modification')).toBe(true);
+  expect(preserved.some(b=>b.id===old.id)).toBe(true);
+  await page.getByRole('button',{name:'Backups',exact:true}).click();
+  const row = page.locator('.backup-row').filter({hasText:'Before rename'});
+  await expect(row).toContainText('Deleted server');
+  const filter = page.getByRole('combobox',{name:'Filter backups by server'});
+  await filter.selectOption({label:'Pine Valley II (deleted)'});
+  await expect(page.getByRole('button',{name:'Create backup',exact:true})).toBeDisabled();
+  await expect(page.getByText('Restore a backup to bring this deleted server back to My Servers.')).toBeVisible();
+  await row.getByRole('button',{name:'Restore',exact:true}).click();
+  await expect(page.getByRole('dialog')).toContainText('Pine Valley II');
+  await page.getByRole('button',{name:'Confirm',exact:true}).click();
+  await expect(page.getByText('Backup restored.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Create backup',exact:true})).toBeEnabled();
+  await expect(filter.locator('option:checked')).toHaveText('Pine Valley II');
+  expect(await fs.readFile(world,'utf8')).toBe('world before rename');
+  const restored = await page.evaluate(async serverId => (await window.ember.invoke('server.get',{id:serverId})).server,id);
+  expect(restored).toMatchObject({name:'Pine Valley II',eulaAccepted:false,runtimeVerified:false});
+  await page.getByRole('button',{name:'My Servers',exact:true}).click();
+  await page.getByRole('button',{name:'Delete Interrupted install',exact:true}).click();
+  await confirmation.fill(failed.name);
+  await remove.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Delete Interrupted install',exact:true})).toHaveCount(0);
+  expect(await fs.readFile(world,'utf8')).toBe('world before rename');
 });
 
 test('server automation persists independently and connections respect configured binds',async()=>{

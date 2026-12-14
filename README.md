@@ -8,12 +8,12 @@ A Windows desktop app for creating and managing **Minecraft Java Edition servers
 
 ## Download and get started
 
-Current release: **0.1.1**, for **Windows x64**.
+Download **0.1.2** for **Windows x64**. The [live test matrix](docs/MODPACK_TESTS.md) lists the exact Modrinth and CurseForge releases that passed installation, startup, a console check, world saving and shutdown.
 
 | Download | Use |
 | --- | --- |
-| [Ember Setup 0.1.1](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.1.1/Ember-Setup-0.1.1-x64.exe) | Install Ember for your Windows user |
-| [Ember Portable 0.1.1](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.1.1/Ember-Portable-0.1.1-x64.exe) | Run without installing; application data persists between launches |
+| [Ember Setup 0.1.2](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.1.2/Ember-Setup-0.1.2-x64.exe) | Install Ember for your Windows user |
+| [Ember Portable 0.1.2](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.1.2/Ember-Portable-0.1.2-x64.exe) | Run directly and keep your settings between launches |
 
 This is an early, unsigned release. Windows may show an unknown-publisher warning. The production executable and portable launcher have smoke-test evidence; the NSIS install/uninstall workflow has not yet been verified in an isolated Windows environment. See [test results](TEST_RESULTS.md).
 
@@ -32,6 +32,14 @@ Servers bind to `127.0.0.1` by default. LAN access requires deliberately changin
 - **Backups while playing:** local snapshots and Google Drive for desktop integration, automatic schedules, restore and retained-backup recovery.
 - **Desktop workspace:** dark/light themes, progress and diagnostics, persistent local data and encrypted catalog credentials.
 
+## Delete or recover a server
+
+1. Open **My Servers** and click **Delete** at the bottom left of a [server card](docs/screenshots/delete-server.png). You can also open the server and click **Delete server** in its header.
+2. If prompted, stop the server or cancel its pending restart. Wait for saving to finish.
+3. Type the exact server name in the [confirmation dialog](docs/screenshots/delete-confirmation.png) and choose **Delete server**. Ember makes and verifies a final local backup when server files are present. If that backup fails, deletion stops.
+
+Earlier backups and Drive copies remain available. To recover a deleted server, open **Backups**, select the removed server in the filter, and restore a local snapshot. Ember reserves a free port and turns off automatic startup. Minecraft servers require EULA acceptance again before launch.
+
 ## Connect CurseForge
 
 Modrinth works without an API key. To use CurseForge, enter **your own CurseForge API key** in **Settings > Connected catalogs**. Ember encrypts the saved key locally. **No CurseForge key is bundled with the source or downloads.**
@@ -44,7 +52,9 @@ Some provider files prohibit automated downloads or lack an authorized server re
 2. In **Settings > Google Drive**, use **Connect Drive folder** for a single detected location, or **Choose folder** for an already-synchronized mirrored or account folder.
 3. Set the automatic backup interval and save. It defaults to **60 minutes**, accepts **5–43,200 minutes**, and includes every server while Ember is open.
 
-No Google Cloud project, API key or OAuth JSON is needed. Ember copies backups into the selected folder; Google's app handles synchronization. **Copied / sync pending** confirms the local copy, not cloud completion. Check Google Drive's sync status. Selecting an ordinary unsynced folder does not create a cloud backup.
+Ember keeps the **latest five verified Drive copies per server** in `Ember Backups/<server ID>/`. A new copy has to pass verification before an older one can be removed. Ember leaves unrelated files, modified ZIPs and older copies without a verifiable Ember record alone. If cleanup fails, the app shows a warning and retries after the next copy. Local backup retention is independent.
+
+Google Drive for desktop handles synchronization. **Copied / sync pending** confirms the local handoff. Check Google's app for upload status. Choose a folder that Google Drive already syncs. No Google Cloud project, API key or OAuth JSON is needed.
 
 **Disconnect** only unlinks Ember's destination; it does not sign you out of Google or delete backup files. An actual Drive sync has been independently verified with matching remote checksums; see [test evidence](TEST_RESULTS.md) for its scope.
 

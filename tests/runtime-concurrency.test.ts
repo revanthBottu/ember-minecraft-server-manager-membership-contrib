@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { ProcessManager } from '../src/main/runtime/process';
 import { portAvailable, queryStatus } from '../src/main/runtime/status';
+import * as statusProtocol from '../src/main/runtime/status';
 import type { ServerRecord } from '../src/shared/types';
 
 let root: string;
@@ -70,6 +71,99 @@ const fixtureSpawn = ((_binary: string, _args: string[], options: { cwd: string 
 }) as typeof spawn;
 
 describe('independent server subprocesses', () => {
+  it('surfaces a code-zero startup crash and a useful diagnostic without verifying the runtime', async () => {
+    const [port] = await freePorts(1);
+    const server = await fixture('early-exit', port);
+    await fs.writeFile(path.join(server.directory, 'fixture.cjs'), "console.error('Mixin apply for mod example failed');");
+    const statuses: string[] = [], errors: string[] = [];
+    const verified = vi.fn();
+    runtime = new ProcessManager({ emit: () => {}, spawnProcess: fixtureSpawn, onVerified: verified,
+      onStatus: (_id, status, error) => { statuses.push(status); if (error) errors.push(error); },
+    });
+    await runtime.start(server);
+    await waitFor(() => !runtime!.isRunning(server.id));
+    expect(children[0].exitCode).toBe(0);
+    expect(verified).not.toHaveBeenCalled();
+    expect(statuses).toEqual(['starting', 'crashed']);
+    expect(errors[0]).toMatch(/code 0 before reporting startup completion.*mod transformation failed/);
+    expect(runtime.logs(server.id).at(-1)?.level).toBe('error');
+  });
+
+  it('discards a delayed successful ping from an earlier launch of the same server', async () => {
+    const [port] = await freePorts(1);
+    const server = await fixture('restarted', port);
+    const file = path.join(server.directory, 'fixture.cjs');
+    await fs.writeFile(file, "console.log('Done (0.1s)!');process.stdin.once('data',()=>process.exit(0));");
+    let resolveStatus!: (status: statusProtocol.MinecraftStatus) => void;
+    const query = vi.spyOn(statusProtocol, 'queryStatus').mockImplementationOnce(() =>
+      new Promise(resolve => { resolveStatus = resolve; }));
+    const statuses: string[] = [], errors: string[] = [];
+    const verified = vi.fn();
+    runtime = new ProcessManager({ emit: () => {}, spawnProcess: fixtureSpawn, onVerified: verified,
+      onStatus: (_id, status, error) => { statuses.push(status); if (error) errors.push(error); },
+    });
+    await runtime.start(server);
+    await waitFor(() => query.mock.calls.length === 1);
+    runtime.command(server.id, 'exit-before-ready');
+    await waitFor(() => !runtime!.isRunning(server.id));
+    expect(errors[0]).toMatch(/before answering the Minecraft status check/);
+    await fs.writeFile(file, "process.stdin.once('data',()=>process.exit(0));");
+    await runtime.start(server);
+    resolveStatus({ version: { name: 'previous', protocol: 767 }, players: { online: 0, max: 1 } });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(verified).not.toHaveBeenCalled();
+    expect(statuses).toEqual(['starting', 'crashed', 'starting']);
+    await runtime.stop(server.id);
+    expect(statuses.slice(-2)).toEqual(['stopping', 'stopped']);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('lets slow world saves finish after 45 seconds and sends one command across overlapping requests', async () => {
+    const [port] = await freePorts(1);
+    const server = await fixture('saving', port);
+    server.kind = 'fabric'; server.eulaAccepted = true;
+    await fs.writeFile(path.join(server.directory, 'eula.txt'), 'eula=true\n');
+    await fs.writeFile(path.join(server.directory, 'fixture.cjs'), [
+      "const fs = require('node:fs');",
+      "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
+      "  if (line === 'stop') fs.appendFileSync('commands.txt', 'stop\\n');",
+      "  if (line === 'finish-fixture') process.exit(0);",
+      "});",
+    ].join('\n'));
+    const statuses: string[] = [];
+    runtime = new ProcessManager({ emit: () => {}, spawnProcess: fixtureSpawn, onVerified: () => {},
+      onStatus: (_id, status) => { statuses.push(status); },
+    });
+    await runtime.start(server);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stopping = Promise.all([runtime.stop(server.id), runtime.stop(server.id)]);
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(runtime.logs(server.id).some(line => /Still waiting for shutdown/.test(line.text))).toBe(true);
+      expect(runtime.isRunning(server.id)).toBe(true);
+      children[0].stdin!.write('finish-fixture\n');
+      await stopping;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+    expect(statuses).toEqual(['starting', 'stopping', 'stopped']);
+    expect(await fs.readFile(path.join(server.directory, 'commands.txt'), 'utf8')).toBe('stop\n');
+  });
+
+  it('reports an unsuccessful graceful shutdown without triggering crash recovery', async () => {
+    const [port] = await freePorts(1);
+    const server = await fixture('failed-shutdown', port);
+    await fs.writeFile(path.join(server.directory, 'fixture.cjs'), "process.stdin.once('data',()=>process.exit(7));");
+    const statuses: string[] = [], errors: string[] = [];
+    runtime = new ProcessManager({ emit: () => {}, spawnProcess: fixtureSpawn, onVerified: () => {},
+      onStatus: (_id, status, error) => { statuses.push(status); if (error) errors.push(error); },
+    });
+    await runtime.start(server);
+    await expect(runtime.stop(server.id)).rejects.toThrow(/code 7 during shutdown/);
+    expect(statuses).toEqual(['starting', 'stopping', 'stopped']);
+    expect(errors[0]).toMatch(/code 7 during shutdown/);
+    expect(runtime.isRunning(server.id)).toBe(false);
+  });
+
   it('runs two servers concurrently with isolated ports, commands, logs, restart and shutdown', async () => {
     const [portA, portB] = await freePorts(2);
     const [a, b] = await Promise.all([fixture('server-a', portA), fixture('server-b', portB)]);

@@ -8,10 +8,12 @@ import type { LogLine, ServerRecord, ServerStats } from '../../shared/types';
 import { javaEnvironment, killJavaTree } from './java';
 import { portAvailable, queryStatus, type MinecraftStatus } from './status';
 import { safePath } from '../files/safety';
+import { diagnose } from '../diagnostics';
 
 interface Running {
   process: ChildProcessWithoutNullStreams; server: ServerRecord; started: number; stopping: boolean;
   forced: boolean; exitResult?: { code: number | null; signal: NodeJS.Signals | null };
+  gracefulStop?: Promise<void>; shutdownError?: string;
   readyMarker: boolean; verified: boolean; verifying: boolean; output: WriteStream;
   timer?: ReturnType<typeof setInterval>; startupTimer?: ReturnType<typeof setTimeout>;
   stats?: ServerStats; exit: Promise<void>; close: () => void;
@@ -91,10 +93,24 @@ export class ProcessManager implements RuntimeService {
       child.once('close', (code, signal) => {
         running.exitResult = { code, signal };
         if (running.timer) clearInterval(running.timer); if (running.startupTimer) clearTimeout(running.startupTimer);
-        this.log(server.id, `Server process exited${signal ? ` (${signal})` : ` with code ${code ?? 'unknown'}`}.`, !running.stopping && code !== 0 ? 'error' : 'info');
+        const outcome = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
+        const premature = !running.stopping && !running.verified;
+        const failed = !running.forced && (premature || code !== 0);
+        let failure: string | undefined;
+        if (premature) {
+          // Mods can catch startup exceptions and return zero. The exit code
+          // alone cannot distinguish a successful run from failed startup.
+          const missing = running.readyMarker ? 'answering the Minecraft status check' : 'reporting startup completion';
+          const recent = running.sequence ? this.history.get(server.id)?.slice(-Math.min(500, running.sequence)) : undefined;
+          const hint = recent && diagnose(recent)[0]?.title;
+          failure = `Server process exited with ${outcome} before ${missing}. ${hint ? hint + '. ' : ''}Review the console and diagnostics.`;
+        } else if (failed && running.stopping) {
+          running.shutdownError = failure = `Server process exited with ${outcome} during shutdown. Check the console before restarting.`;
+        } else if (failed) failure = `Server process exited with ${outcome}. Review the console and diagnostics.`;
+        this.log(server.id, failure ?? `Server process exited with ${outcome}.`, failed ? 'error' : 'info');
         running.output.end(); this.running.delete(server.id); running.close();
-        if (running.stopping || code === 0) this.options.onStatus(server.id, 'stopped');
-        else this.options.onStatus(server.id, 'crashed', `Server process exited with code ${code ?? signal ?? 'unknown'}. Review the console and diagnostics.`);
+        // A failed manual stop must never trigger automatic crash recovery.
+        this.options.onStatus(server.id, failed && !running.stopping ? 'crashed' : 'stopped', failure);
       });
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
       running.timer = setInterval(() => { void this.sample(running); if (running.readyMarker && !running.verified) void this.verify(running); }, 2500); running.timer.unref();
@@ -102,11 +118,11 @@ export class ProcessManager implements RuntimeService {
     } finally { this.starting.delete(server.id); this.startingPorts.delete(server.port); }
   }
   private async verify(running: Running) {
-    if (running.verifying || running.verified || running.stopping || !this.running.has(running.server.id)) return;
+    if (running.verifying || running.verified || running.stopping || this.running.get(running.server.id) !== running) return;
     running.verifying = true;
     try {
       const status = await queryStatus(running.server.port);
-      if (!this.running.has(running.server.id) || running.stopping) return;
+      if (this.running.get(running.server.id) !== running || running.stopping) return;
       running.verified = true; this.options.onVerified(running.server.id); this.options.onStatus(running.server.id, 'running');
       this.log(running.server.id, 'Runtime verified: successful startup marker and Minecraft protocol status response.');
       this.applyPlayers(running, status);
@@ -117,12 +133,13 @@ export class ProcessManager implements RuntimeService {
     if (running.stats && status.players) { running.stats.players = status.players.online; running.stats.maxPlayers = status.players.max; }
   }
   private async sample(running: Running) {
-    if (!running.process.pid || !this.running.has(running.server.id)) return;
+    if (!running.process.pid || this.running.get(running.server.id) !== running) return;
     try {
       const usage = await pidusage(running.process.pid);
-      if (!this.running.has(running.server.id)) return;
+      if (this.running.get(running.server.id) !== running) return;
       running.stats = { serverId: running.server.id, cpu: usage.cpu, memory: usage.memory, uptime: Math.floor((Date.now() - running.started) / 1000), players: running.stats?.players, maxPlayers: running.stats?.maxPlayers };
       if (running.verified && !running.stopping) await queryStatus(running.server.port).then(status => this.applyPlayers(running, status)).catch(() => {});
+      if (this.running.get(running.server.id) !== running) return;
       this.options.emit({ type: 'stats', data: { ...running.stats } });
     } catch { /* Process counters can be unavailable on an OS; do not fabricate them. */ }
   }
@@ -137,12 +154,30 @@ export class ProcessManager implements RuntimeService {
   async stop(id: string, force = false): Promise<void> {
     const running = this.running.get(id); if (!running) { if (this.starting.has(id)) throw new Error('Wait for the process to finish starting.'); return; }
     if (running.snapshotActive && !force && !this.shuttingDown) throw new Error('A live backup is staging files. Wait for it to finish before stopping the server.');
-    running.stopping = true; this.options.onStatus(id, 'stopping');
+    if (force) return this.requestStop(running, true);
+    if (running.gracefulStop) return running.gracefulStop;
+    running.gracefulStop = this.requestStop(running, false);
+    try { await running.gracefulStop; }
+    finally { running.gracefulStop = undefined; }
+  }
+  private async requestStop(running: Running, force: boolean): Promise<void> {
+    const id = running.server.id;
+    if (!running.stopping) { running.stopping = true; this.options.onStatus(id, 'stopping'); }
     if (force) { running.forced = true; this.log(id, running.server.kind === 'velocity' ? 'Force stopping the proxy.' : 'Force stopping the server. Unsaved world changes may be lost.', 'warn'); await killJavaTree(running.process); }
     else { this.log(id, running.server.kind === 'velocity' ? 'Requesting a graceful proxy shutdown.' : 'Requesting a graceful stop and world save.'); running.process.stdin.write(running.server.kind === 'velocity' ? 'end\n' : 'stop\n'); }
+    // Large modded worlds can spend over a minute flushing freshly generated
+    // dimensions. Give the server time to finish writing them before timing out.
+    const seconds = force || running.server.kind === 'velocity' ? 45 : 120;
+    const warning = seconds > 45 ? setTimeout(() => {
+      if (!running.forced && this.running.get(id) === running) this.log(id, 'Still waiting for shutdown. Large worlds may take several minutes to save.', 'warn');
+    }, 45_000) : undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    try { await Promise.race([running.exit, new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Server did not stop within 45 seconds. It may still be saving; wait or use Force Stop.')), 45000); })]); }
-    finally { if (timeout) clearTimeout(timeout); }
+    try {
+      await Promise.race([running.exit, new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`Server did not stop within ${seconds} seconds. ${force ? 'Check the process in Task Manager.' : 'Wait for shutdown or use Force Stop if necessary.'}`)), seconds * 1000);
+      })]);
+      if (running.shutdownError) throw new Error(running.shutdownError);
+    } finally { clearTimeout(timeout); clearTimeout(warning); }
   }
   private assertSnapshotChild(running: Running, allowShutdown = false) {
     if (this.running.get(running.server.id) !== running || running.exitResult || running.stopping || running.process.stdin.destroyed) throw new Error('Live backup cancelled because the server process changed or stopped.');

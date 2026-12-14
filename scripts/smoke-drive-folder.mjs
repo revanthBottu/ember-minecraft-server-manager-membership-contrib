@@ -90,6 +90,40 @@ export function assertPendingCopy(state, fixture, destination, check) {
   return { copied, backup };
 }
 
+export async function verifyDesktopRotation(page,fixture,destination,initial,check) {
+  const directory=path.dirname(initial.copyPath);
+  if(!within(destination,directory))throw new Error('Expected a private smoke-test destination.');
+  const canary=path.join(directory,'unmanaged.zip');
+  await fs.writeFile(canary,fixture.canary,{flag:'wx'});
+  const ids=[initial.backupId];
+  const hashes=new Map();
+  for(let i=0;i<5;i++) {
+    await page.evaluate(serverId=>window.ember.invoke('drive.backupNow',{serverId}),fixture.server.id);
+    let last;
+    await expect.poll(async()=>{
+      const drive=await page.evaluate(()=>window.ember.invoke('drive.status',undefined));
+      last=drive.backups.find(r=>r.serverId===fixture.server.id);
+      if(last?.status==='failed'||last?.retentionWarning)throw new Error(last.error||last.retentionWarning);
+      return last?.status==='sync-pending' && !!last.backupId && !ids.includes(last.backupId);
+    },{timeout:45000,intervals:[100,250,500]}).toBe(true);
+    if(!within(directory,last.copyPath))throw new Error('The test backup changed folders.');
+    ids.push(last.backupId);
+    hashes.set(last.backupId,sha256(await fs.readFile(last.copyPath)));
+  }
+  const expected=[...ids.slice(-5).map(id=>id+'.zip'),'unmanaged.zip'].sort();
+  check('Six packaged backups retain the latest five across an app restart',
+    JSON.stringify((await fs.readdir(directory)).sort())===JSON.stringify(expected));
+  check('The unmanaged archive is preserved',await fs.readFile(canary,'utf8')===fixture.canary);
+  const records=(await page.evaluate(()=>window.ember.invoke('app.bootstrap',undefined))).backups;
+  for(const id of ids.slice(-5)){
+    const record=records.find(r=>r.id===id);
+    const file=path.join(directory,id+'.zip');
+    if(record?.driveSync?.sha256!==hashes.get(id)||sha256(await fs.readFile(file))!==hashes.get(id))
+      throw new Error('An expected copy changed after rotation.');
+  }
+  check('Each retained packaged backup has its recorded SHA-256',true);
+}
+
 export async function verifyDesktopCopy(page, fixture, destination, check) {
   await page.evaluate(serverId => window.ember.invoke('drive.backupNow', { serverId }), fixture.server.id);
   await expect.poll(async () => {

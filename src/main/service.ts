@@ -22,9 +22,11 @@ import type {
   DriveBackupState,
   DriveDesktopStatus,
 } from "../shared/types";
-import { DriveClient, type DriveCredentials } from './cloud/drive';
-import { DriveFolderClient, type DriveFolderIdentity } from './cloud/drive-folder';
+import { DriveClient, type DriveApiReceipt, type DriveCredentials } from './cloud/drive';
+import { DriveFolderClient, driveFolderReceipt, type DriveFolderReceipt, type DriveFolderIdentity } from './cloud/drive-folder';
+import { version as packageVersion } from '../../package.json';
 import { ServerAutomation } from './automation';
+import { renameWithRetry } from './atomic-rename';
 import { Store } from "./store";
 import { Catalog } from "./catalog";
 import { Installer } from "./install";
@@ -43,7 +45,7 @@ import {
   zipDirectory,
 } from "./files/safety";
 import { scanMods } from "./compatibility/metadata";
-import { checkCompatibility } from "./compatibility/check";
+import { checkInstalledCompatibility, fabricLoaderLibraries } from "./compatibility/loader-libraries";
 import { selectJavaForMods } from './compatibility/java';
 import {
   fileHashes,
@@ -113,7 +115,7 @@ export class AppService {
     readonly store: Store,
     private emit: (event: AppEvent) => void,
     private desktop: DesktopActions,
-    private version = "0.1.0",
+    private version = packageVersion,
   ) {
     this.drive = new DriveClient({getCredentials:()=>desktop.getDriveCredentials?.(),setCredentials:value=>{
       if(!desktop.setDriveCredentials)throw new Error('Secure Google credential storage is unavailable in this environment.');desktop.setDriveCredentials(value);
@@ -254,6 +256,13 @@ export class AppService {
         this.saveDriveState({...state,status:'waiting'});
       } else if (_unused !== undefined) this.saveDriveState(state);
     }
+    // Older versions kept copy proofs only on the local backup. Migrate them before
+    // any local retention pass or manual deletion can discard that evidence.
+    for (const backup of this.store.backups()) {
+      const receipt = driveFolderReceipt(backup);
+      if (receipt && !this.store.get('drive-receipt', backup.id))
+        this.store.put('drive-receipt', backup.id, receipt);
+    }
     const oldSettings=this.store.get<AppSettings & {googleDriveRunningPolicy?:string}>('settings','app');
     if(oldSettings?.googleDriveRunningPolicy!==undefined){const {googleDriveRunningPolicy:_removed,...settings}=oldSettings;this.store.put('settings','app',settings);}
     this.scheduler = setInterval(() => this.queueSchedules(), 30_000);
@@ -313,12 +322,15 @@ export class AppService {
     });
   }
   bootstrap(): Bootstrap {
+    // Restore confirmation follows the current name, even for pre-rename snapshots.
+    const servers = this.store.servers();
+    const names = new Map([...this.store.all<ServerRecord>('archived-server'), ...servers].map(s => [s.id, s.name]));
     return {
-      servers: this.store.servers(),
+      servers,
       settings: this.settings(),
       jobs: this.store.jobs(),
       downloads: this.downloads.list(),
-      backups: this.store.backups(),
+      backups: this.store.backups().map(b => ({...b, serverName: names.get(b.serverId) ?? b.serverName})),
       activity: this.store.activity(),
       host: this.host(),
       appVersion: this.version,
@@ -353,7 +365,7 @@ export class AppService {
       throw new Error("Leave at least 1 GB of RAM for your operating system.");
   }
   private async prepareJava(server: ServerRecord, mods: ModRecord[]): Promise<ServerRecord> {
-    const major = selectJavaForMods(mods, server);
+    const major = selectJavaForMods(mods, server, await fabricLoaderLibraries(server));
     if (major === (server.javaVersion ?? requiredJava(server.minecraftVersion, server.kind))) return server;
     if (this.closing) throw new Error('Application is shutting down; runtime changes were not committed.');
     if (!server.launch) throw new Error('The server must be installed before selecting its Java runtime.');
@@ -508,7 +520,7 @@ export class AppService {
         JSON.stringify(mods, null, 2),
       );
       installed = await this.prepareJava(installed, mods);
-      const issues = checkCompatibility(mods, installed);
+      const issues = await checkInstalledCompatibility(mods, installed);
       const errors = issues.filter((x) => x.severity === "error");
       job.warnings.push(
         ...issues.filter((x) => x.severity === "warning").map((x) => x.message),
@@ -564,7 +576,9 @@ export class AppService {
       server.kind,
       server.minecraftVersion,
     ).catch(error => {scanError=(error as Error).message;return this.store.mods(id);});
-    this.store.put("mods", id, mods);
+    const current = this.store.server(id);
+    if (!scanError && !this.locks.has(id) && !this.active.has(id) && current.directory===server.directory)
+      this.store.put("mods", id, mods);
     const currentLogs=this.runtime.logs(id);
     const logs=currentLogs.length?currentLogs:await readLogHistory(server);
     return {
@@ -574,8 +588,8 @@ export class AppService {
       mods,
       diagnostics: diagnose(logs),
       properties: server.kind==='velocity'?await readProxyProperties(server):await readProperties(server.directory),
-      backups: this.store.backups(id),
-      issues: [...checkCompatibility(mods, server),...(scanError?[{severity:'error' as const,code:'metadata-read-failed',message:`Installed files could not be inspected: ${scanError}`}]:[])],
+      backups: this.store.backups(id).map(b => ({...b, serverName: server.name})),
+      issues: [...await checkInstalledCompatibility(mods, server),...(scanError?[{severity:'error' as const,code:'metadata-read-failed',message:`Installed files could not be inspected: ${scanError}`}]:[])],
     };
   }
   private async retryCommittedInstall(server: ServerRecord): Promise<ServerRecord | undefined> {
@@ -608,7 +622,7 @@ export class AppService {
     try {
       const mods=await scanMods(server.directory,this.store.mods(server.id),server.kind,server.minecraftVersion);
       const prepared=await this.prepareJava(server,mods);
-      const issues=checkCompatibility(mods,prepared),errors=issues.filter(issue=>issue.severity==='error');
+      const issues=await checkInstalledCompatibility(mods,prepared),errors=issues.filter(issue=>issue.severity==='error');
       if(errors.length)throw new Error(`Compatibility check failed:\n${errors.map(issue=>issue.message).join('\n')}`);
       if(this.closing)throw new Error('Application is shutting down; installation checks were not committed.');
       const recovered:ServerRecord={...prepared,status:prepared.kind==='velocity'||prepared.eulaAccepted?'stopped':'awaiting-eula',runtimeVerified:false,error:undefined};
@@ -663,7 +677,7 @@ export class AppService {
           server.kind,
           server.minecraftVersion,
         );
-        const errors = checkCompatibility(mods, server).filter(
+        const errors = (await checkInstalledCompatibility(mods, server)).filter(
           (x) => x.severity === "error",
         );
         if (errors.length)
@@ -695,6 +709,126 @@ export class AppService {
       }
       if (action === "duplicate") return this.duplicate(this.stopped(id));
       return this.store.server(id);
+    });
+  }
+  private async restoreArchived(archived:ServerRecord, backup:BackupRecord) {
+    const id=archived.id;
+    if(!/^[\w-]+$/.test(id)||id!==backup.serverId)throw new Error('Invalid archived server identity.');
+    const parent=path.resolve(this.settings().storagePath,'servers');
+    const volume=path.parse(parent).root;
+    await safePath(volume,relative(volume,parent));
+    await fs.mkdir(parent,{recursive:true});
+    const directory=await safePath(parent,id);
+    const assertVacant=async()=>{
+      await safePath(volume,relative(volume,directory));
+      if(await exists(directory))throw new Error('The archived server destination already exists. Its files were preserved. Move them through Explorer before recovery.');
+    };
+    await assertVacant();
+    const backupsRoot=path.join(this.root,'backups');
+    const archive=await safePath(backupsRoot,relative(backupsRoot,backup.path));
+    const staging=await fs.mkdtemp(path.join(parent,'.ember-recover-'));
+    let port:number|undefined;
+    try {
+      await extractZip(archive,staging,{maxBytes:128*1024**3,maxEntries:1_000_000});
+      let previous:ModRecord[]=[];
+      try {
+        const data=JSON.parse(await fs.readFile(await safePath(staging,'.ember-mods.json'),'utf8'));
+        if(Array.isArray(data))previous=data;
+      } catch {}
+      const mods=await scanMods(staging,previous,archived.kind,archived.minecraftVersion);
+      port=this.nextPort();
+      const server:ServerRecord={...archived,directory,port,autoStart:false,autoRestart:false,recovery:undefined,
+        eulaAccepted:false,status:archived.kind==='velocity'?'stopped':'awaiting-eula',error:undefined,runtimeVerified:false,
+        launch:archived.launch?{...archived.launch,cwd:directory}:undefined};
+      const properties={'server-port':String(port),'server-ip':'127.0.0.1','online-mode':'true','enable-query':'false'};
+      if(server.kind==='velocity')await writeProxyProperties({...server,directory:staging},properties);
+      else {
+        await writeProperties(staging,{...properties,'enable-rcon':'false'});
+        await fs.writeFile(path.join(staging,'eula.txt'),'eula=false\n');
+      }
+      await assertVacant();
+      await renameWithRetry(staging,directory);
+      try { this.store.restoreServer(server,mods); }
+      catch(error) {
+        // The original archive remains intact. Retire only this unpublished extraction.
+        await renameWithRetry(directory,staging);
+        throw error;
+      }
+      this.emit({type:'server',data:server});
+      this.activity('Backup restored',backup.name,id);
+    } finally {
+      if(port!==undefined)this.reservedPorts.delete(port);
+      await fs.rm(staging,{recursive:true,force:true}).catch(()=>{});
+    }
+  }
+  private async deleteServer(id: string, confirmation: string) {
+    await this.locked(id, async () => {
+      const server = this.stopped(id);
+      if (confirmation !== server.name) throw new Error('Type the exact server name to confirm deletion.');
+      const state = this.store.get<DriveBackupState>('drive-state', id);
+      if (state?.backupId && this.uploadingBackups.has(state.backupId))
+        throw new Error('Wait for the Google Drive backup to finish before deleting this server.');
+      const directory = path.resolve(server.directory);
+      const parent = path.dirname(directory);
+      if (!/^[a-zA-Z0-9_-]+$/.test(id) || path.basename(directory) !== id || path.basename(parent) !== 'servers')
+        throw new Error('The server directory does not match its managed identity. No files were removed.');
+      const volume = path.parse(directory).root;
+      await safePath(volume, relative(volume, parent));
+      await safePath(parent, id);
+      const inspect = async (file: string) => fs.lstat(file, {bigint:true}).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw error;
+      });
+      const targets = [directory];
+      if (server.status === 'failed' && this.store.get('request', id) && this.store.jobs().some(job => job.serverId === id))
+        targets.push(await safePath(parent, '.ember-install-' + id));
+      const protectedRoots = [this.root, this.store.get<DriveFolderIdentity>('drive-folder','selected')?.path,
+        ...this.store.servers().filter(s => s.id !== id).map(s => s.directory)];
+      const originals = await Promise.all(targets.map(async file => {
+        for (const other of protectedRoots) {
+          if (!other) continue;
+          const rel = path.relative(file, other);
+          if (!rel || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)))
+            throw new Error('Another managed folder is inside this server. No files were removed.');
+        }
+        const stat = await inspect(file);
+        if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('Unsafe server directory. No files were removed.');
+        return {file, stat};
+      }));
+      await this.automation.cancel(id);
+      // A failed download may have only a staging folder and no installed files to snapshot.
+      if (originals[0].stat && (await fs.readdir(directory)).length)
+        await this.backup(server, 'Before removing server', 'pre-modification');
+      const moved: {file: string; retired: string}[] = [];
+      try {
+        for (const {file, stat} of originals) {
+          await safePath(volume, relative(volume, file));
+          const current = await inspect(file);
+          if (!stat && !current) continue;
+          if (!stat || !current || current.isSymbolicLink() || current.dev !== stat.dev || current.ino !== stat.ino)
+            throw new Error('The server folder changed during deletion. Try again.');
+          const retired = await safePath(parent, '.ember-removed-' + randomUUID());
+          await renameWithRetry(file, retired);
+          moved.push({file, retired});
+        }
+        this.store.archiveServer(server);
+      } catch (error) {
+        for (const {file, retired} of moved.reverse()) {
+          if (await inspect(file)) throw new Error('The original directory changed. Recovery files are preserved at ' + retired);
+          await renameWithRetry(retired, file);
+        }
+        throw error;
+      }
+      this.forcedDriveBackups.delete(id);
+      for (const {retired} of moved) {
+        try {
+          await safePath(volume, relative(volume, retired));
+          await fs.rm(retired, {recursive:true, maxRetries:3});
+        } catch {
+          this.activity('Server folder cleanup incomplete', 'Files awaiting cleanup at ' + retired);
+        }
+      }
+      this.activity('Server removed', server.name + '. Existing backups were retained.');
     });
   }
   private async duplicate(original: ServerRecord) {
@@ -840,6 +974,16 @@ export class AppService {
     this.pending.add(task);
   }
   private saveDriveState(state: DriveBackupState) {this.store.put('drive-state',state.serverId,state);}
+  private retireDriveCopies(serverId: string, removed: string[], kind: 'drive-receipt'|'drive-api-receipt') {
+    for (const id of removed) {
+      const backup = this.store.get<BackupRecord>('backup', id);
+      if (backup?.serverId === serverId && backup.reason === 'cloud') {
+        this.store.put('backup', id, { ...backup, driveSync: undefined, drive: undefined,
+          driveExpiredAt: new Date().toISOString() } satisfies BackupRecord);
+      }
+      this.store.remove(kind, id);
+    }
+  }
   private async scheduledDriveBackups() {
     if(this.settings().googleDriveMode==='desktop')await this.refreshDriveDesktop();
     if(this.closing||!this.driveStatus().connected||this.driveStatus().connecting)return;
@@ -848,6 +992,7 @@ export class AppService {
     if(!settings.googleDriveBackupEnabled&&!this.forcedDriveBackups.size)return;
     for(const initial of this.store.servers()) {
       if(!current())break;
+      if(!this.store.get('server',initial.id))continue;
       const forced=this.forcedDriveBackups.has(initial.id);
       if(!settings.googleDriveBackupEnabled&&!forced)continue;
       const prior=this.store.get<DriveBackupState>('drive-state',initial.id)??{serverId:initial.id,status:'idle' as const};
@@ -861,14 +1006,14 @@ export class AppService {
         this.saveDriveState({...prior,status:'waiting',nextDueAt:new Date(due||Date.now()).toISOString(),error:undefined});
         continue;
       }
-      let state:DriveBackupState={...prior,status:'creating',error:undefined,retryAt:undefined};
+      let state:DriveBackupState={...prior,status:'creating',error:undefined,retryAt:undefined,retentionWarning:undefined};
       this.saveDriveState(state);
       let uploadId:string|undefined;
       try {
         const backup=await this.locked(initial.id,async()=>{
           const server=this.backupServer(initial.id);
           const pending=state.backupId?this.store.get<BackupRecord>('backup',state.backupId):undefined;
-          if(pending&&!pending.drive&&!pending.driveSync&&await exists(pending.path))return pending;
+          if(pending&&pending.serverId===server.id&&pending.reason==='cloud'&&!pending.drive&&!pending.driveSync&&!pending.driveExpiredAt&&await exists(pending.path))return pending;
           return this.backup(server,'Google Drive backup','cloud');
         });
         if(!current())break;
@@ -884,7 +1029,19 @@ export class AppService {
           const copied=await this.driveFolder.copy({source:archive,backupId:backup.id,serverId:initial.id,folder},progress,this.folderAbort.signal);
           if(!current())break;
           const time=new Date().toISOString();
-          this.store.put('backup',backup.id,{...backup,driveSync:{path:copied.path,sha256:copied.sha256,copiedAt:time}} satisfies BackupRecord);
+          const completed:BackupRecord={...backup,driveSync:{path:copied.path,sha256:copied.sha256,copiedAt:time}};
+          this.store.put('backup',backup.id,completed);
+          this.store.put('drive-receipt',backup.id,driveFolderReceipt(completed)!);
+          try {
+            const receipts=this.store.all<DriveFolderReceipt>('drive-receipt').filter(r=>r.serverId===initial.id);
+            const removed=await this.driveFolder.prune(folder,initial.id,receipts,this.folderAbort.signal,backup.id);
+            if(!current())break;
+            this.retireDriveCopies(initial.id,removed,'drive-receipt');
+          } catch (error) {
+            if(!current())break;
+            state.retentionWarning='Backup copied. Cleanup of older Drive backups will retry after the next copy. '+(error as Error).message;
+            this.activity('Drive cleanup deferred',state.retentionWarning,initial.id);
+          }
           this.saveDriveState({...state,status:'sync-pending',lastCopiedAt:time,copyPath:copied.path,lastUploadedAt:undefined,fileId:undefined,webViewLink:undefined,nextDueAt:new Date(Date.now()+settings.googleDriveBackupIntervalMinutes*60_000).toISOString(),bytes:backup.size,total:backup.size,error:undefined,retryAt:undefined});
           this.activity('Backup copied to Google Drive folder',`${initial.name}: local copy checksum verified. Google Drive for desktop manages cloud sync.`,initial.id);
         }else{
@@ -892,13 +1049,29 @@ export class AppService {
           if(!current())break;
           const time=new Date().toISOString();
           this.store.put('backup',backup.id,{...backup,drive:{fileId:uploaded.id,webViewLink:uploaded.webViewLink!,uploadedAt:time}} satisfies BackupRecord);
+          if(uploaded.md5Checksum&&uploaded.parents?.length===1) {
+            const receipt:DriveApiReceipt={serverId:initial.id,backupId:backup.id,createdAt:backup.createdAt,
+              fileId:uploaded.id,parentId:uploaded.parents[0],bytes:backup.size,md5:uploaded.md5Checksum.toLowerCase()};
+            this.store.put('drive-api-receipt',backup.id,receipt);
+            try {
+              const removed=await this.drive.prune(receipt,this.store.all<DriveApiReceipt>('drive-api-receipt'));
+              if(!current())break;
+              this.retireDriveCopies(initial.id,removed,'drive-api-receipt');
+            } catch(error) {
+              if(!current())break;
+              state.retentionWarning='Backup uploaded. Cleanup of older Drive backups will retry after the next upload. '+(error as Error).message;
+              this.activity('Drive cleanup deferred',state.retentionWarning,initial.id);
+            }
+          }
           this.saveDriveState({...state,status:'complete',lastUploadedAt:time,lastCopiedAt:undefined,copyPath:undefined,nextDueAt:new Date(Date.now()+settings.googleDriveBackupIntervalMinutes*60_000).toISOString(),fileId:uploaded.id,webViewLink:uploaded.webViewLink,bytes:backup.size,total:backup.size,error:undefined,retryAt:undefined});
           this.activity('Google Drive backup verified',`${initial.name}: uploaded and checksum verified.`,initial.id);
         }
         this.forcedDriveBackups.delete(initial.id);
-        // Keep recent local snapshots. Neither verified API uploads nor checksum-verified
-        // desktop handoff copies are ever removed from the destination by retention.
-        const older=this.store.backups(initial.id).filter(b=>b.reason==='cloud'&&(b.drive||b.driveSync)).slice(settings.backupRetention);
+        // Local retention is independent of the five verified copies kept in Drive.
+        const older=this.store.backups(initial.id)
+          .filter(b=>b.reason==='cloud'&&(b.drive||b.driveSync||b.driveExpiredAt))
+          .sort((a,b)=>Number(b.id===backup.id)-Number(a.id===backup.id))
+          .slice(settings.backupRetention);
         for(const old of older){try{await fs.rm(await safePath(path.join(this.root,'backups'),relative(path.join(this.root,'backups'),old.path)),{force:true});this.store.remove('backup',old.id);}catch(error){this.activity('Local backup retention deferred',(error as Error).message,initial.id);}}
       } catch(error) {
         if(generation!==this.driveGeneration)break;
@@ -1335,19 +1508,7 @@ export class AppService {
         });
         break;
       case "server.delete":
-        await this.locked(p.id, async () => {
-          const s = this.stopped(p.id);
-          if (p.confirmation !== s.name)
-            throw new Error("Type the exact server name to confirm deletion.");
-          await this.backup(s, "Before removing server", "pre-modification");
-          this.store.put("archived-server", s.id, s);
-          const parent = path.dirname(s.directory);
-          const safe = await safePath(parent, path.basename(s.directory));
-          await fs.rm(safe, { recursive: true, force: true });
-          this.store.remove("server", p.id);
-          this.store.remove("mods", p.id);
-          this.activity("Server removed", `${s.name}; backups were retained.`);
-        });
+        await this.deleteServer(p.id, p.confirmation);
         break;
       case "server.import":
         result = await this.importServer(p);
@@ -1540,36 +1701,14 @@ export class AppService {
           const archived = !this.store.get<ServerRecord>("server", b.serverId)
             ? this.store.get<ServerRecord>("archived-server", b.serverId)
             : undefined;
-          let s = archived || this.stopped(b.serverId);
+          const s = archived || this.stopped(b.serverId);
           if (p.confirmation !== s.name)
             throw new Error(
               "Type the exact server name to confirm restoration.",
             );
-          if (archived) {
-            const directory = path.join(
-              this.settings().storagePath,
-              "servers",
-              s.id,
-            );
-            if (await exists(directory))
-              throw new Error(
-                "The archived server destination already exists. Its files were preserved; move them through Explorer before recovery.",
-              );
-            await fs.mkdir(directory, { recursive: true });
-            s = {
-              ...s,
-              directory,
-              port: this.nextPort(),
-              eulaAccepted: false,
-              status: s.kind==='velocity'?'stopped':"awaiting-eula",
-              runtimeVerified: false,
-              launch: s.launch ? { ...s.launch, cwd: directory } : undefined,
-            };
-            this.saveServer(s);
-          } else
-            await this.backup(s, "Before restoring " + b.name, "pre-restore");
-          try { await this.backups.restore(s, b); }
-          catch(error){if(archived)this.saveServer({...s,status:'failed',error:(error as Error).message});throw error;}
+          if (archived) return this.restoreArchived(archived,b);
+          await this.backup(s, "Before restoring " + b.name, "pre-restore");
+          await this.backups.restore(s,b);
           let mods: ModRecord[] = [];
           try {
             mods = JSON.parse(
@@ -1597,7 +1736,6 @@ export class AppService {
             error: undefined,
           });
           this.activity("Backup restored", b.name, s.id);
-          if (archived) this.store.remove("archived-server", s.id);
         });
         break;
       }
@@ -1605,13 +1743,17 @@ export class AppService {
         const b = this.store.get<BackupRecord>("backup", p.id);
         if (!b) throw new Error("Backup not found.");
         if(this.uploadingBackups.has(b.id))throw new Error('This snapshot is being transferred to Google Drive. Wait for the transfer to finish before deleting its local copy.');
-        await fs.rm(
-          await safePath(
-            path.join(this.root, "backups"),
-            relative(path.join(this.root, "backups"), b.path),
-          ),
-        );
-        this.store.remove("backup", p.id);
+        await this.locked(b.serverId,async()=>{
+          await fs.rm(
+            await safePath(
+              path.join(this.root, "backups"),
+              relative(path.join(this.root, "backups"), b.path),
+            ),
+          );
+          this.store.remove("backup", p.id);
+          if(!this.store.backups(b.serverId).length && this.store.get("archived-server",b.serverId))
+            this.store.remove("archived-server",b.serverId);
+        });
         break;
       }
       case "download.action":

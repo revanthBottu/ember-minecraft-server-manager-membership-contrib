@@ -22,6 +22,15 @@ async function jar(file:string,id:string,java='*') {
   const done=pipeline(archive.outputStream,createWriteStream(file));archive.end();await done;
 }
 describe('mod-aware Java selection',()=>{
+  it.each(['0.16.9','0.16.10','0.16.13'])('prevents an optional Java 25 library from breaking Fabric Loader %s',loaderVersion=>{
+    const mods=[record(metadata('c2me',{}, {nested:[metadata('native_math',{java:'>=25'})]}))];
+    expect(selectJavaForMods(mods,{...base,loaderVersion})).toBe(21);
+    expect(selectJavaForMods(mods,{...base,loaderVersion,javaVersion:25})).toBe(21);
+    expect(()=>selectJavaForMods([record(metadata('required',{java:'>=25'}))],{...base,loaderVersion})).toThrow('Fabric Loader 0.16.14');
+  });
+  it('allows Java 25 from the first Fabric Loader release using ASM 9.8',()=>{
+    expect(selectJavaForMods([record(metadata('modern',{java:'>=25'}))],{...base,loaderVersion:'0.16.14'})).toBe(25);
+  });
   it('selects Java25 for a real-style nested C2ME requirement on Minecraft1.21.1',()=>{
     const mods=[record(metadata('c2me',{}, {nested:[metadata('native_math',{java:'>=25'})]}))];
     expect(selectJavaForMods(mods,base)).toBe(25);

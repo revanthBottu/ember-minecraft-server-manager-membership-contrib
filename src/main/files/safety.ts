@@ -2,8 +2,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { Transform, Readable } from 'node:stream';
-import { randomUUID } from 'node:crypto';
+import { Transform, Readable, Writable } from 'node:stream';
+import { createHash, randomUUID } from 'node:crypto';
 import yauzl from 'yauzl';
 import yazl from 'yazl';
 
@@ -43,16 +43,26 @@ export async function safePath(root: string, relative: string): Promise<string> 
   return current;
 }
 
-export interface ExtractOptions { stripPrefix?: string; maxBytes?: number; maxEntries?: number; }
+export interface ExtractOptions {
+  stripPrefix?: string;
+  maxBytes?: number;
+  maxEntries?: number;
+  /** Only for provider packs. Leave strict archive syntax in place for restores and executables. */
+  modpack?: boolean;
+}
 export async function extractZip(archive: string, destination: string, options: ExtractOptions = {}): Promise<void> {
   await fsp.mkdir(destination, { recursive: true });
   await safePath(destination, '');
   const maxBytes = options.maxBytes ?? 8 * 1024 ** 3;
   const maxEntries = options.maxEntries ?? 100_000;
   const prefix = options.stripPrefix ? `${validateRelative(options.stripPrefix).join('/')}/` : '';
-  const zip = await new Promise<yauzl.ZipFile>((resolve, reject) => yauzl.open(archive, { lazyEntries: true, validateEntrySizes: true, strictFileNames: true }, (error, file) => error || !file ? reject(error ?? new Error('Cannot open ZIP.')) : resolve(file)));
+  // In modpack mode yauzl maps Windows separators to '/' before its traversal
+  // checks. Validate every resulting component again, including skipped entries.
+  const modpack = options.modpack === true;
+  const zip = await new Promise<yauzl.ZipFile>((resolve, reject) => yauzl.open(archive, { lazyEntries: true, validateEntrySizes: true, strictFileNames: !modpack }, (error, file) => error || !file ? reject(error ?? new Error('Cannot open ZIP.')) : resolve(file)));
   let count = 0, declared = 0, actual = 0;
-  const names = new Set<string>();
+  const names = new Map<string, { name: string; digest?: string }>();
+  const fileNames = new Set<string>();
   await new Promise<void>((resolve, reject) => {
     let finished = false;
     const fail = (error: unknown) => { if (finished) return; finished = true; zip.close(); reject(error); };
@@ -60,29 +70,58 @@ export async function extractZip(archive: string, destination: string, options: 
     zip.on('end', () => { if (!finished) { finished = true; resolve(); } });
     zip.on('entry', (entry: yauzl.Entry) => {
       void (async () => {
-        validateRelative(entry.fileName);
+        const normalized = validateRelative(entry.fileName).join('/').toLowerCase();
+        const directory = entry.fileName.endsWith('/');
+        if (!normalized || (directory && (entry.uncompressedSize !== 0 || entry.crc32 !== 0))) throw new Error('Invalid ZIP directory entry.');
         const mode = entry.externalFileAttributes >>> 16;
         if ((mode & 0o170000) === 0o120000) throw new Error('ZIP symbolic links are not permitted.');
         if (entry.generalPurposeBitFlag & 1) throw new Error('Encrypted ZIP entries are unsupported.');
         if (++count > maxEntries) throw new Error('Archive contains too many files.');
         declared += entry.uncompressedSize;
         if (declared > maxBytes || entry.uncompressedSize > 2 * 1024 ** 3) throw new Error('Archive exceeds extraction size limits.');
-        const normalized = validateRelative(entry.fileName).join('/').toLowerCase();
-        if (names.has(normalized)) throw new Error('Archive contains conflicting duplicate paths.');
-        names.add(normalized);
+        const previous = names.get(normalized);
+        if (previous) {
+          if (modpack && directory && previous.name === entry.fileName) { zip.readEntry(); return; }
+          // Some Windows packs export the same asset under two capitalizations.
+          // Only accept distinct case spellings of an already extracted file.
+          if (!modpack || !previous.digest || directory || fileNames.has(entry.fileName)
+            || previous.name.toLowerCase() !== entry.fileName.toLowerCase() || !entry.fileName.startsWith(prefix)) {
+            throw new Error('Archive contains conflicting duplicate paths.');
+          }
+        } else names.set(normalized, { name: entry.fileName });
+        if (modpack && !directory) fileNames.add(entry.fileName);
         if (prefix && !entry.fileName.startsWith(prefix)) { zip.readEntry(); return; }
         const relative = prefix ? entry.fileName.slice(prefix.length) : entry.fileName;
         if (!relative) { zip.readEntry(); return; }
         const target = await safePath(destination, relative);
-        if (entry.fileName.endsWith('/')) { await fsp.mkdir(target, { recursive: true }); zip.readEntry(); return; }
-        await fsp.mkdir(path.dirname(target), { recursive: true });
+        if (directory) { await fsp.mkdir(target, { recursive: true }); zip.readEntry(); return; }
+        if (!previous) await fsp.mkdir(path.dirname(target), { recursive: true });
         await safePath(destination, relative);
         const source = await new Promise<fs.ReadStream>((res, rej) => zip.openReadStream(entry, (error, stream) => error || !stream ? rej(error ?? new Error('ZIP entry missing.')) : res(stream as fs.ReadStream)));
         let entryBytes = 0, crc = 0xffffffff;
-        const limiter = new Transform({ transform(chunk: Buffer, _encoding, callback) { entryBytes += chunk.length; actual += chunk.length; for (const byte of chunk) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8); callback(entryBytes > entry.uncompressedSize || actual > maxBytes ? new Error('Archive data exceeds declared extraction limits.') : null, chunk); } });
+        const hash = modpack ? createHash('sha256') : undefined;
+        const limiter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+          entryBytes += chunk.length; actual += chunk.length;
+          if (entryBytes > entry.uncompressedSize || actual > maxBytes) return callback(new Error('Archive data exceeds declared extraction limits.'));
+          for (const byte of chunk) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+          hash?.update(chunk);
+          callback(null, chunk);
+        } });
         const temporary = `${target}.ember-${randomUUID()}.tmp`;
-        try { await pipeline(source, limiter, fs.createWriteStream(temporary, { flags: 'wx' })); if (((crc ^ 0xffffffff) >>> 0) !== entry.crc32) throw new Error('Archive entry CRC integrity check failed.'); await fsp.rename(temporary, target); }
-        finally { await fsp.rm(temporary, { force: true }).catch(() => {}); }
+        try {
+          // Always decompress and verify aliases, including CRC and both byte
+          // budgets. Never overwrite the first file or create a second spelling.
+          const output = previous ? new Writable({ write(_chunk, _encoding, callback) { callback(); } }) : fs.createWriteStream(temporary, { flags: 'wx' });
+          await pipeline(source, limiter, output);
+          if (((crc ^ 0xffffffff) >>> 0) !== entry.crc32) throw new Error('Archive entry CRC integrity check failed.');
+          const digest = hash?.digest('hex');
+          if (previous) {
+            if (previous.digest !== digest) throw new Error('Archive contains conflicting duplicate paths.');
+          } else {
+            await fsp.rename(temporary, target);
+            if (digest) names.get(normalized)!.digest = digest;
+          }
+        } finally { if (!previous) await fsp.rm(temporary, { force: true }).catch(() => {}); }
         zip.readEntry();
       })().catch(fail);
     });

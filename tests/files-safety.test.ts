@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { promises as fs } from 'node:fs';
+import { createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import yazl from 'yazl';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { extractZip, safePath, zipDirectory, directorySize, validateRelative } from '../src/main/files/safety';
@@ -35,6 +38,87 @@ describe('managed filesystem safety', () => {
     await expect(extractZip(zip, path.join(root, 'target'))).rejects.toThrow(/CRC/); await expect(fs.stat(path.join(root, 'target', 'small.txt'))).rejects.toThrow();
   });
   it('rejects output archive inside its source', async () => { await expect(zipDirectory(root, path.join(root, 'recursive.zip'))).rejects.toThrow(/outside/); });
+});
+describe('provider pack ZIP conventions', () => {
+  // yazl normalizes filenames when writing. Use equal-length placeholders to
+  // exercise real central and local header names from Windows-built archives.
+  async function archive(entries: Array<[string, string?, number?]>) {
+    const file = path.join(root, 'pack.zip');
+    const zip = new yazl.ZipFile();
+    const placeholders = entries.map(([name, data, mode], i) => {
+      const directory = data === undefined;
+      const placeholder = String(i).padEnd(Buffer.byteLength(name) - Number(directory), '_') + (directory ? '/' : '');
+      if (directory) zip.addEmptyDirectory(placeholder);
+      else zip.addBuffer(Buffer.from(data), placeholder, { mode: mode ?? 0o100644 });
+      return placeholder;
+    });
+    const written = pipeline(zip.outputStream, createWriteStream(file));
+    zip.end(); await written;
+    const bytes = await fs.readFile(file);
+    for (const [index, [name]] of entries.entries()) {
+      const placeholder = placeholders[index];
+      const local = bytes.indexOf(placeholder), central = bytes.lastIndexOf(placeholder);
+      expect(local).toBeGreaterThan(0);
+      expect(central).toBeGreaterThan(local);
+      bytes.write(name, local); bytes.write(name, central);
+    }
+    await fs.writeFile(file, bytes);
+    return file;
+  }
+  it('normalizes safe Windows paths in pack mode and requires strict names for other imports', async () => {
+    const pack = await archive([['overrides\\LICENSE', 'license'], ['overrides\\config\\a.txt', 'config']]);
+    await expect(extractZip(pack, path.join(root, 'strict'))).rejects.toThrow(/invalid characters/i);
+    const out = path.join(root, 'pack');
+    await extractZip(pack, out, { modpack: true, stripPrefix: 'overrides' });
+    expect(await fs.readFile(path.join(out, 'LICENSE'), 'utf8')).toBe('license');
+    expect(await fs.readFile(path.join(out, 'config', 'a.txt'), 'utf8')).toBe('config');
+  });
+  it.each(['..\\escaped.txt', 'a\\..\\escaped.txt', 'C:\\escaped.txt', '\\\\host\\share', '\\escaped.txt', 'a\\NUL.txt', 'a\\ads:secret', 'a\\trailing.\\test'])('rejects unsafe pack path %s even outside the selected prefix', async name => {
+    const pack = await archive([[name, 'untrusted']]);
+    await expect(extractZip(pack, path.join(root, 'pack'), { modpack: true, stripPrefix: 'overrides' })).rejects.toThrow();
+    await expect(fs.stat(path.join(root, 'escaped.txt'))).rejects.toThrow();
+  });
+  it('only skips repeated empty directory markers after accounting for every entry', async () => {
+    const pack = await archive([['overrides/'], ['overrides/'], ['overrides/a.txt', 'inside']]);
+    await expect(extractZip(pack, path.join(root, 'strict'))).rejects.toThrow(/duplicate/);
+    await expect(extractZip(pack, path.join(root, 'limited'), { modpack: true, maxEntries: 2 })).rejects.toThrow(/too many/);
+    const out = path.join(root, 'pack');
+    await extractZip(pack, out, { modpack: true });
+    expect(await fs.readFile(path.join(out, 'overrides', 'a.txt'), 'utf8')).toBe('inside');
+  });
+  it('coalesces case-only aliases of identical pack assets and counts every extracted byte', async () => {
+    const pack = await archive([['overrides/config/Veinminer/lib.jar', 'identical'], ['overrides/config/veinminer/lib.jar', 'identical']]);
+    await expect(extractZip(pack, path.join(root, 'strict'))).rejects.toThrow(/duplicate/);
+    await expect(extractZip(pack, path.join(root, 'limited'), { modpack: true, maxBytes: 17 })).rejects.toThrow(/limits/);
+    const out = path.join(root, 'pack');
+    await extractZip(pack, out, { modpack: true });
+    expect(await fs.readdir(path.join(out, 'overrides', 'config'))).toEqual(['Veinminer']);
+    expect(await fs.readFile(path.join(out, 'overrides', 'config', 'Veinminer', 'lib.jar'), 'utf8')).toBe('identical');
+  });
+  it('rejects a differently capitalized duplicate if any byte differs and preserves the first file', async () => {
+    const pack = await archive([['mods/A.jar', 'first'], ['mods/a.jar', 'other']]);
+    const out = path.join(root, 'pack');
+    await expect(extractZip(pack, out, { modpack: true })).rejects.toThrow(/duplicate/);
+    expect(await fs.readFile(path.join(out, 'mods', 'A.jar'), 'utf8')).toBe('first');
+  });
+  it('enforces CRC on a duplicate asset even when the actual content matches', async () => {
+    const pack = await archive([['mods/A.jar', 'first'], ['mods/a.jar', 'first']]);
+    const bytes = await fs.readFile(pack);
+    const index = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    bytes.writeUInt32LE(0, index + 16); await fs.writeFile(pack, bytes);
+    await expect(extractZip(pack, path.join(root, 'pack'), { modpack: true })).rejects.toThrow(/CRC/);
+  });
+  it.each([
+    { entries: [['mods/A.jar', 'data'], ['mods/A.jar', 'data']], reason: /duplicate/ },
+    { entries: [['mods/A.jar', 'data'], ['mods/a.jar', 'data'], ['mods/a.jar', 'data']], reason: /duplicate/ },
+    { entries: [['mods/a.jar', 'data'], ['mods\\a.jar', 'data']], reason: /duplicate/ },
+    { entries: [['mods/'], ['mods', 'file']], reason: /duplicate/ },
+    { entries: [['mods', 'file'], ['mods/']], reason: /duplicate/ },
+    { entries: [['mods/A.jar', 'data'], ['mods/a.jar', 'data', 0o120777]], reason: /symbolic/ },
+  ] as Array<{ entries: Array<[string, string?, number?]>; reason: RegExp }>)('rejects conflicting names, directory types and alias links ($entries)', async ({entries, reason}) => {
+    const pack = await archive(entries);
+    await expect(extractZip(pack, path.join(root, 'pack'), { modpack: true })).rejects.toThrow(reason);
+  });
 });
 describe('backup restoration', () => {
   it('creates a restorable compressed backup and retains the replaced world', async () => {

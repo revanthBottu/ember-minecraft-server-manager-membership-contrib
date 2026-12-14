@@ -4,6 +4,7 @@ export type Page = 'home' | 'servers' | 'modpacks' | 'mods' | 'custom' | 'downlo
 export interface AppContextValue {
   data: Bootstrap; page: Page; refresh(): Promise<void>; navigate(page: Page): void;
   openServer(server: ServerRecord): void; openProject(project: CatalogProject): void;
+  requestDelete(server: ServerRecord): void;
   create(project?: CatalogProject, version?: CatalogVersion): void;
   discoverMods(server?: ServerRecord): void; modTarget?: ServerRecord;
   notify(message: string, error?: boolean): void;

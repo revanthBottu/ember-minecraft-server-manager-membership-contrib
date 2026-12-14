@@ -30,12 +30,25 @@ export function corePluginClass(options: { conditional?: boolean; classLiteral?:
   } }]);
 }
 
-export function coreContainerClass(options: { className?: string; id?: string; noId?: boolean; noVersion?: boolean; wrongSuperclass?: boolean; dynamicGetter?: boolean; unknownMutation?: boolean; dependencies?: boolean; branch?: boolean; handlers?: boolean; decoyLiteral?: boolean; overwrite?: boolean } = {}) {
+export function mixinBridgeClasses() {
+  const tweaker = 'org/spongepowered/asm/launch/MixinTweaker';
+  const agent = 'org/spongepowered/asm/launch/platform/MixinPlatformAgentFMLLegacy';
+  return {
+    [tweaker+'.class']: classFile(tweaker, 'java/lang/Object', ['net/minecraft/launchwrapper/ITweaker'], []),
+    [agent+'.class']: classFile(agent, 'java/lang/Object', [], [{
+      name:'injectCorePlugin', descriptor:'()Lnet/minecraft/launchwrapper/ITweaker;',
+      code:pool=>join(b(19),u2(pool.string('FMLCorePlugin')),b(87,19),u2(pool.string('loadCoreMod')),b(87,1,176)),
+    }]),
+  };
+}
+
+export function coreContainerClass(options: { className?: string; id?: string; noId?: boolean; noVersion?: boolean; wrongSuperclass?: boolean; dynamicGetter?: boolean; unknownMutation?: boolean; dependencies?: boolean; branch?: boolean; handlers?: boolean; decoyLiteral?: boolean; overwrite?: boolean; displayFields?:boolean; dynamicRequirements?:boolean } = {}) {
   const owner = 'net/minecraftforge/fml/common/ModMetadata', dummy = 'net/minecraftforge/fml/common/DummyModContainer';
   const methods: Method[] = [{ name: '<init>', descriptor: '()V', handlers: options.handlers, code(pool) {
     const output = [join(b(42, 187), u2(pool.clazz(owner)), b(89, 183), u2(pool.method(owner, '<init>', '()V')), b(183), u2(pool.method(dummy, '<init>', `(L${owner};)V`)), b(42, 182), u2(pool.method(dummy, 'getMetadata', `()L${owner};`)), b(76))];
     const field = (name: string, value: string) => join(b(43, 19), u2(pool.string(value)), b(181), u2(pool.field(owner, name, 'Ljava/lang/String;')));
     if (options.decoyLiteral) output.push(join(b(19), u2(pool.string('fake_modid')), b(87)));
+      if (options.displayFields) output.push(join(b(178),u2(pool.field('example/CorePlugin','LOGGER','Lorg/apache/logging/log4j/Logger;')),b(87,43,180),u2(pool.field(owner,'authorList','Ljava/util/List;')),b(87)));
     if (!options.noId) output.push(field('modId', options.id || 'realcore'));
     output.push(field('name', 'Real Core'));
     if (!options.noVersion) output.push(field('version', '0.12.0'));
@@ -46,5 +59,6 @@ export function coreContainerClass(options: { className?: string; id?: string; n
     output.push(b(177)); return Buffer.concat(output);
   } }];
   if (options.dynamicGetter) methods.push({ name: 'getModId', descriptor: '()Ljava/lang/String;', code: pool => join(b(19), u2(pool.string('dynamic')), b(176)) });
+    if (options.dynamicRequirements) methods.push({ name:'getRequirements', descriptor:'()Ljava/util/Set;', code:()=>b(1,176) });
   return classFile(options.className || 'example/CoreContainer', options.wrongSuperclass ? 'java/lang/Object' : dummy, [], methods);
 }
