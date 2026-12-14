@@ -83,7 +83,12 @@ export class Store {
       }
       for (const job of this.jobs().filter(j => j.serverId === id))
         this.db.run("DELETE FROM records WHERE kind = 'job' AND id = ?", [job.id]);
-      this.db.run("DELETE FROM records WHERE id = ? AND kind IN ('server','mods','request','drive-state')", [id]);
+      this.db.run("DELETE FROM records WHERE id = ? AND kind IN ('server','mods','request','drive-state','playit-share')", [id]);
+    });
+  }
+  clearPlayit() {
+    this.atomicUpdate(() => {
+      this.db.run("DELETE FROM records WHERE kind IN ('playit-share','playit-settings')");
     });
   }
   restoreServer(server: ServerRecord, mods: ModRecord[]) {

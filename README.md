@@ -1,6 +1,6 @@
 # Ember — Minecraft Server Manager
 
-A Windows desktop app for creating and managing **Minecraft Java Edition servers, modpacks, mods and plugins**. Browse Modrinth and CurseForge, manage Java, run your servers, and schedule local or Google Drive backups from one place.
+A Windows desktop app for creating and managing **Minecraft Java Edition servers, modpacks, mods and plugins**. Share a server through playit.gg without port forwarding, browse Modrinth and CurseForge, manage Java and schedule live backups to Google Drive.
 
 **[Download for Windows](https://github.com/schekuri4/ember-minecraft-server-manager/releases/latest)** · [Release notes](CHANGELOG.md) · [Report an issue](https://github.com/schekuri4/ember-minecraft-server-manager/issues)
 
@@ -8,12 +8,12 @@ A Windows desktop app for creating and managing **Minecraft Java Edition servers
 
 ## Download and get started
 
-Download **0.1.2** for **Windows x64**. The [live test matrix](docs/MODPACK_TESTS.md) lists the exact Modrinth and CurseForge releases that passed installation, startup, a console check, world saving and shutdown.
+Download **0.2.0** for **Windows x64**. The [live test matrix](docs/MODPACK_TESTS.md) lists the exact Modrinth and CurseForge releases tested during development of 0.1.2.
 
 | Download | Use |
 | --- | --- |
-| [Ember Setup 0.1.2](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.1.2/Ember-Setup-0.1.2-x64.exe) | Install Ember for your Windows user |
-| [Ember Portable 0.1.2](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.1.2/Ember-Portable-0.1.2-x64.exe) | Run directly and keep your settings between launches |
+| [Ember Setup 0.2.0](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.2.0/Ember-Setup-0.2.0-x64.exe) | Install Ember for your Windows user |
+| [Ember Portable 0.2.0](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.2.0/Ember-Portable-0.2.0-x64.exe) | Run directly and keep your settings between launches |
 
 This is an early, unsigned release. Windows may show an unknown-publisher warning. The production executable and portable launcher have smoke-test evidence; the NSIS install/uninstall workflow has not yet been verified in an isolated Windows environment. See [test results](TEST_RESULTS.md).
 
@@ -31,6 +31,22 @@ Servers bind to `127.0.0.1` by default. LAN access requires deliberately changin
 - **Mod and plugin changes:** actual JAR metadata/dependency checks, staged changes, pre-change backups and rollback. Supported Modrinth references can be exported as MRPACK files.
 - **Backups while playing:** local snapshots and Google Drive for desktop integration, automatic schedules, restore and retained-backup recovery.
 - **Desktop workspace:** dark/light themes, progress and diagnostics, persistent local data and encrypted catalog credentials.
+
+## Share a Minecraft server without port forwarding
+
+1. Go to **Settings → playit.gg → Set up playit.gg**. Ember downloads and verifies the [official Windows agent](https://github.com/playit-cloud/playit-agent/releases/tag/v2.1.0). Sign in on playit.gg and approve Ember in your browser. You can also start setup from the server creation form.
+2. Choose **Share publicly with playit.gg** while creating a server or on an existing server’s **Overview**. Turn on **Automatically share new servers** in Settings to preselect this for future servers and catalog packs. Existing servers, duplicates, local imports and restored deleted servers stay private by default.
+3. Start the server with online authentication enabled and its bind address set to `127.0.0.1`. Keep Ember open. Once **Tunnel ready** appears, select **Copy public address** and send it to your players. They enter it in Minecraft Java Edition under **Multiplayer → Add Server**. Players need the appropriate game version and mods. Only the host needs the [playit.gg agent](https://playit.gg/).
+
+![playit.gg setup and automatic sharing preferences in Ember](docs/screenshots/playit-setup.png)
+
+**Public access allows other people to attempt to join.** Enable the Minecraft whitelist if you want only invited players to join. Ember shares the Minecraft Java TCP connection. It leaves RCON, query ports, web panels and extra UDP ports for voice chat or Bedrock outside the tunnel.
+
+Ember reserves an address for an opted-in server. Traffic starts only after Minecraft passes its readiness check and the local agent reports the correct tunnel. Stopping a server or turning off sharing closes its connections immediately. The address remains reserved for the next start, even if you change the game's local port. **Tunnel ready** reports the agent’s connection. Ask a player outside your network to confirm the address is reachable.
+
+To free an allocation, turn off sharing, then select **Release address** in Overview before deleting the server or disconnecting. This permanently gives up that address. **Disconnect playit.gg** stops Ember’s agent, clears sharing preferences and removes its encrypted key from this PC. Manage any remaining reservations in your [playit.gg account](https://playit.gg/account/tunnels).
+
+If setup stalls, use **Reopen browser** or cancel and try again. If sharing fails, check email verification and available agent and tunnel slots on playit.gg, then choose **Retry connection**. Ember uses a dedicated agent. Leave existing standalone agents and their secrets separate.
 
 ## Delete or recover a server
 

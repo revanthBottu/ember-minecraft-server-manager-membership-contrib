@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 - 2026-12-14
+
+- Set up the official playit.gg agent in Settings, approve it in your browser and choose which Minecraft servers to make public. New servers can opt in automatically.
+- Copy the join address from Overview. Stop sharing immediately, reuse a reserved address after a port change or release it to free an allocation.
+- Keep other services private. Ember limits the agent to selected Minecraft Java TCP connections, verifies the signed binary against its pinned hash and protects the agent key with Windows encryption.
+- Added local tests for connection cutoff, concurrent servers, startup and shutdown, account errors, duplicate requests and reserved addresses. See [test results](TEST_RESULTS.md) for the limits of live testing.
+
 ## 0.1.2 - 2026-12-14
 
 - Added **Delete** to server cards and **Delete server** to the server header. The dialog can stop a running server, checks the exact name and protects the last local backup. Archived servers can be restored from Backups.

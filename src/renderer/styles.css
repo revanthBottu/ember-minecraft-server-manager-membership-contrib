@@ -2,6 +2,84 @@
 @tailwind components;
 @tailwind utilities;
 
+.playit-settings, .playit-share {
+  --playit-tone: var(--accent);
+  --playit-fill: var(--accent-bg);
+}
+.playit-heading, .playit-switch, .playit-share-row, .playit-address {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.playit-heading { margin-bottom: 16px }
+.playit-heading > div, .playit-switch > span:last-child, .playit-address > div { min-width: 0; flex: 1 }
+.playit-heading h2 { font-size: 17px }
+.playit-settings p, .playit-switch small, .playit-share p {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.65;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.playit-settings > p, .playit-share > p { margin: 12px 0 0 }
+.playit-settings .playit-notice, .playit-share .playit-notice { color: var(--amber) }
+.playit-settings p[role=alert], .playit-share p[role=alert] { color: var(--red) }
+.playit-emblem {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 39px;
+  height: 39px;
+  background: var(--playit-fill);
+  color: var(--playit-tone);
+  border-radius: 10px;
+}
+.playit-heading p, .playit-switch small { display: block; margin-top: 4px }
+.playit-switch { cursor: pointer; gap: 12px }
+.playit-switch:has(input:disabled) { cursor: default }
+.playit-switch strong { font-size: 12px; font-weight: 650; color: var(--text) }
+.playit-settings .playit-switch {
+  padding-top: 17px;
+  border-top: 1px solid var(--border);
+  margin-top: 17px;
+}
+.playit-actions { display: flex; align-items: center; gap: 7px 12px; flex-wrap: wrap }
+.playit-settings .playit-actions { margin-top: 14px }
+.playit-actions [role=status] { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: var(--secondary) }
+.playit-share { padding: 17px 20px; margin-bottom: 21px }
+.playit-create { padding: 14px 16px; background: var(--bg); border-radius: 8px }
+.playit-share:has(input:checked) { border-color: color-mix(in srgb, var(--playit-tone) 42%, var(--border)) }
+.playit-overview:has(.badge-green), .playit-settings:has(.badge-green) {
+  --playit-tone: var(--green);
+  --playit-fill: var(--green-bg);
+}
+.playit-share-row { flex-wrap: wrap }
+.playit-share-row .playit-switch { flex: 1 1 300px; min-width: 0 }
+.playit-share-row .btn { min-height: 32px; padding: 8px 10px }
+.playit-card-globe { margin-right: 5px }
+.playit-address {
+  flex-wrap: wrap;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-top: 14px;
+}
+.playit-address > div { flex-basis: 235px }
+.playit-address span { display: block; text-transform: uppercase; font-size: 9px; font-weight: 600; letter-spacing: 1.3px; color: var(--playit-tone) }
+.playit-address strong { display: block; font-size: 18px; font-weight: 600; margin-top: 4px; overflow-wrap: anywhere; user-select: all }
+.playit-reservation, .playit-warning {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 14px;
+}
+.playit-reservation { border-top: 1px solid var(--border); padding-top: 14px }
+.playit-reservation > div, .playit-warning p { flex: 1 1 260px; min-width: 0 }
+.playit-reservation strong { color: var(--secondary); font-size: 11px; font-weight: 600 }
+.playit-reservation code { display: block; overflow-wrap: anywhere; user-select: all; margin-top: 3px }
+
 .server-header>div.server-header-actions{flex-wrap:wrap;margin-left:0}
 .server-header>div:nth-child(2):has(.server-title-row){flex-basis:330px}
 .server-header .server-title-row{flex-wrap:wrap;gap:8px 14px}

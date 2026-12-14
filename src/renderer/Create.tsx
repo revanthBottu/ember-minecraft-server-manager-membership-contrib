@@ -3,6 +3,7 @@ import { ArrowRight, Download, FolderInput, Layers3, Package, Server, ShieldChec
 import type { CatalogProject, CatalogVersion, InstallRequest, ServerKind, SoftwareVersion } from '../shared/types';
 import { useApp } from './context';
 import { Badge, Button, ErrorBox, Field, invoke, Modal, titleCase, useAsync } from './ui';
+import { PlayitSharing } from './Playit';
 const software: { id: ServerKind; label: string; hint: string; group: string }[] = [
   { id: 'vanilla', label: 'Vanilla', hint: 'The original Minecraft experience', group: 'Classic' },
   { id: 'paper', label: 'Paper', hint: 'Performance & Bukkit plugins', group: 'Plugins' },
@@ -22,6 +23,10 @@ export function CreateDialog({ project, version: initialVersion, onClose }: { pr
   const [mc, setMc] = useState(''); const [loader, setLoader] = useState(''); const [port, setPort] = useState(() => { let p = 25565; while (app.data.servers.some(s => s.port === p)) p++; return p; });
   const [memory, setMemory] = useState(app.data.settings.defaultMemory); const [archive, setArchive] = useState(''); const [jar, setJar] = useState('');
   const [selectedVersion, setSelectedVersion] = useState(initialVersion?.id || ''); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  const [sharing, setSharing] = useState<Partial<Record<'new' | 'archive' | 'custom', boolean>>>({});
+  // Keep local files opt-in even if the user switches source after choosing a public server.
+  const source = mode === 'archive' ? 'archive' : kind === 'custom' ? 'custom' : 'new';
+  const playit = sharing[source] ?? (source === 'new' && app.data.playit.linked && app.data.playit.autoShareNew);
   const versionFamily = kind === 'velocity' ? 'velocity' : 'vanilla';
   const gameVersions = useAsync(async () => ({ family: versionFamily, versions: await invoke('software.versions', { kind: versionFamily }) }), [versionFamily]);
   const gameList = gameVersions.data?.family === versionFamily ? gameVersions.data.versions : [];
@@ -38,7 +43,7 @@ export function CreateDialog({ project, version: initialVersion, onClose }: { pr
       let target;
       if (mode === 'directory') target = await invoke('server.import', { name: name.trim(), path: archive, kind, minecraftVersion: mc, jar: jar || undefined });
       else {
-        const req: InstallRequest = { name: name.trim(), kind, minecraftVersion: mc, loaderVersion: loader || undefined, port, minMemory: Math.min(1024, memory), maxMemory: memory };
+        const req: InstallRequest = { name: name.trim(), kind, minecraftVersion: mc, loaderVersion: loader || undefined, port, minMemory: Math.min(1024, memory), maxMemory: memory, playit };
         if (project && chosen) { req.provider = project.provider; req.projectId = project.id; req.versionId = chosen.id; req.minecraftVersion = chosen.gameVersions[0] || mc; req.kind = (chosen.loaders.find(l => ['fabric','forge','neoforge','quilt'].includes(l)) as ServerKind) || 'vanilla'; req.loaderVersion = undefined; }
         if (mode === 'archive') req.localArchive = archive;
         if (kind === 'custom') req.customJar = jar;
@@ -51,6 +56,8 @@ export function CreateDialog({ project, version: initialVersion, onClose }: { pr
     <form onSubmit={e => { e.preventDefault(); void submit(); }}><div className="modal-body create-body">
       {!project && <div className="segmented full"><button type="button" className={mode === 'new' ? 'selected' : ''} onClick={() => setMode('new')}><Server size={15}/>New server</button><button type="button" className={mode === 'archive' ? 'selected' : ''} onClick={() => setMode('archive')}><Package size={15}/>Import pack</button><button type="button" className={mode === 'directory' ? 'selected' : ''} onClick={() => setMode('directory')}><FolderInput size={15}/>Import server</button></div>}
       <Field label="Server name"><input value={name} onChange={e => setName(e.target.value)} required maxLength={80} autoFocus placeholder="Give your world a name"/></Field>
+      {mode !== 'directory' && <PlayitSharing checked={playit} disabled={busy}
+        onChange={value => setSharing(current => ({ ...current, [source]: value }))}/>}
       {project ? <><Field label="Modpack release"><select value={selectedVersion} onChange={e => setSelectedVersion(e.target.value)} required disabled={releases.loading}>{releases.loading ? <option>Loading releases…</option> : releases.data?.map(v => <option key={v.id} value={v.id}>{v.name} · {v.gameVersions.join(', ')} · {v.releaseType}</option>)}</select></Field><ErrorBox error={releases.error} retry={releases.reload}/>{chosen && <div className="release-summary"><Badge tone="accent">Minecraft {chosen.gameVersions.join(', ')}</Badge>{chosen.loaders.map(l => <Badge key={l}>{titleCase(l)}</Badge>)}<Badge tone={chosen.serverPackFileId ? 'green' : 'neutral'}>{chosen.serverPackFileId ? 'Official server pack available' : 'Server files resolved from manifest'}</Badge></div>}</> : <>
         {mode !== 'archive' && <Field label="Server software"><div className="software-grid">{software.map(s => <button type="button" key={s.id} className={`software-card ${kind === s.id ? 'selected' : ''}`} onClick={() => setKind(s.id)}><span><strong>{s.label}</strong><Badge>{s.group}</Badge></span><small>{s.hint}</small></button>)}</div></Field>}
         {(mode === 'archive' || mode === 'directory') && <Field label={mode === 'archive' ? 'MRPACK or CurseForge ZIP' : 'Existing server directory'} help="Imported files are copied into managed storage. The original stays in place."><div className="input-action"><input value={archive} readOnly required placeholder="Choose a local file or folder"/><Button type="button" onClick={async () => { const path = await app.run(() => invoke('app.pickFile', { type: mode === 'directory' ? 'directory' : 'archive' })); if (path) setArchive(path); }}>Browse</Button></div></Field>}

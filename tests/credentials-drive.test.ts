@@ -6,6 +6,7 @@ const safe=vi.hoisted(()=>({available:true,counter:0,values:new Map<string,strin
 vi.mock('electron',()=>({safeStorage:{isEncryptionAvailable:()=>safe.available,getSelectedStorageBackend:()=> 'os_crypt',encryptString:safe.encrypt,decryptString:safe.decrypt}}));
 vi.mock('../src/main/atomic-rename',async()=>{const actual=await vi.importActual<typeof import('../src/main/atomic-rename')>('../src/main/atomic-rename');return{...actual,renameWithRetrySync:vi.fn(actual.renameWithRetrySync)};});
 import { Credentials } from '../src/main/credentials';
+import { randomBytes } from 'node:crypto';
 import { renameWithRetrySync } from '../src/main/atomic-rename';
 
 let root:string;
@@ -18,6 +19,27 @@ beforeEach(async()=>{
   vi.stubEnv('CURSEFORGE_API_KEY','');vi.stubEnv('EMBER_NO_BOOTSTRAP_KEY','1');
 });
 afterEach(async()=>{vi.unstubAllEnvs();await fs.rm(root,{recursive:true,force:true});});
+
+describe('playit.gg local agent key protection',()=>{
+  it('persists encrypted bytes independently of the other services, redacts and unlinks',async()=>{
+    const key=randomBytes(32).toString('hex'),code=randomBytes(8).toString('hex');
+    const c=new Credentials(root);c.setDrive(value);c.setPlayitKey(key);
+    expect((await fs.readFile(path.join(root,'playit.enc'))).includes(key)).toBe(false);
+    const next=new Credentials(root);await next.initialize(false);
+    expect(next.getPlayitKey()===key).toBe(true);
+    expect(next.redact(key+' https://playit.gg/claim/'+code)).toBe('[redacted] https://playit.gg/claim/[redacted]');
+    next.setPlayitKey(undefined);
+    expect(next.getPlayitKey()).toBeUndefined();expect(next.getDrive()).toEqual(value);
+    expect(await fs.readdir(root)).toEqual(['google-drive.enc']);
+  });
+  it('refuses plaintext and never lets an unreadable link disable local servers',async()=>{
+    const c=new Credentials(root);safe.available=false;
+    expect(()=>c.setPlayitKey(randomBytes(32).toString('hex'))).toThrow(/secure/i);
+    expect(await fs.readdir(root)).toEqual([]);
+    await fs.writeFile(path.join(root,'playit.enc'),randomBytes(10));
+    await c.initialize(false);expect(c.getPlayitKey()).toBeUndefined();
+  });
+});
 
 describe('encrypted Google Drive credential integration',()=>{
   it('persists only the safeStorage ciphertext and restores tokens on application reopen',async()=>{

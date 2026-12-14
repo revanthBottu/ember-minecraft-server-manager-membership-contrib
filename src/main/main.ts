@@ -127,6 +127,8 @@ async function main() {
     setKey: (key) => credentials.set(key),
     getDriveCredentials: () => credentials.getDrive(),
     setDriveCredentials: value => credentials.setDrive(value),
+    getPlayitKey: () => credentials.getPlayitKey(),
+    setPlayitKey: value => credentials.setPlayitKey(value),
   };
   service = new AppService(
     root,

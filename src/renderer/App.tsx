@@ -36,7 +36,7 @@ export default function App() {
   useEffect(() => { if (!window.ember) return; void refresh().catch(e => setLoadError(e.message)); return window.ember.onEvent((event: AppEvent) => {
     if (event.type === 'server') setServer(s => s?.id === event.data.id ? event.data : s);
     setData(current => { if (!current) return current; const replace = <T extends { id: string }>(list: T[], item: T) => [item, ...list.filter(e => e.id !== item.id)];
-      switch (event.type) { case 'server': return { ...current, servers: replace(current.servers, event.data) }; case 'job': return { ...current, jobs: replace(current.jobs, event.data) }; case 'download': return { ...current, downloads: replace(current.downloads, event.data) }; case 'activity': return { ...current, activity: replace(current.activity, event.data).slice(0, 50) }; default: return current; }
+      switch (event.type) { case 'playit': return { ...current, playit: event.data }; case 'server': return { ...current, servers: replace(current.servers, event.data) }; case 'job': return { ...current, jobs: replace(current.jobs, event.data) }; case 'download': return { ...current, downloads: replace(current.downloads, event.data) }; case 'activity': return { ...current, activity: replace(current.activity, event.data).slice(0, 50) }; default: return current; }
     });
   }); }, [refresh]);
   useEffect(() => { if (!data) return; const dark = data.settings.theme === 'dark' || (data.settings.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches); document.documentElement.dataset.theme = dark ? 'dark' : 'light'; }, [data?.settings.theme]);

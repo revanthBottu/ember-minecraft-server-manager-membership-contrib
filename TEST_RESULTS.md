@@ -1,5 +1,15 @@
 ﻿# Test evidence
 
+## 0.2.0 playit.gg checks on Windows x64, December 14, 2026
+
+- TypeScript, the production build, **776 Vitest tests across 45 files** and **seven Playwright desktop workflows** passed. Tests include opt-in defaults, credential encryption, canceled browser claims, two simultaneous servers, duplicate request recovery, a temporary outage, account limits, untrusted requests, address release and private restoration.
+- `node scripts/smoke-playit.mjs` used the packaged Windows executable in an isolated profile. The real setup button downloaded the official [playitd 2.1.0 release](https://github.com/playit-cloud/playit-agent/releases/tag/v2.1.0), verified the pinned SHA-256 hash and requested a self-managed claim from playit.gg. The test intercepted the browser hand-off, checked the claim URL format without recording it, reopened it and canceled. No approval or key was retained.
+- A separate Windows check verified the signed agent's Authenticode signature, cache repair after corruption, authenticated local API traffic, named-pipe status and child termination after normal and abrupt parent exit. The provider was simulated for that check.
+- `node --import tsx tests/live-playit.ts` used a real, isolated Vanilla 1.21.1 server with a simulated playit.gg service and agent. Three Minecraft status checks succeeded through Ember's TCP relay. Turning sharing off left Minecraft reachable locally. Three open test connections closed on disable or stop. A port change and restart reused the same test address, with one allocation, a saved world and two clean exits. The test requires an existing runtime fixture and explicit test EULA consent.
+- The packaged executable passed 53 checks and the actual portable launcher passed 36 checks. The Windows executables are unsigned. The NSIS installation and removal flow was not exercised.
+
+**External verification remains open.** No account was approved, no public tunnel was allocated and no outside player joined during these checks. The provider's account exchange, tunnel allocation and release responses were simulated. The earlier modpack matrix was not rerun for this networking update.
+
 ## 0.1.2 live checks on Windows x64, December 14, 2026
 
 The [modpack results](docs/MODPACK_TESTS.md) give the project, exact version, loader, Java version and outcome for each test. Runtime checks used isolated test instances with explicit consent for the Minecraft EULA.

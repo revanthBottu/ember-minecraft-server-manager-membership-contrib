@@ -31,6 +31,7 @@ export function DeleteServerDialog({ server, onClose, onDeleted }: {
   const active = ['starting', 'running'].includes(server.status);
   const waiting = ['installing', 'stopping'].includes(server.status);
   const blocked = active || waiting || recovery;
+  const share = app.data.playit.servers.find(item => item.serverId === server.id);
   const matches = confirmation === server.name;
   const stopLabel = recovery ? (server.status === 'crashed' ? 'Cancel restart' : 'Cancel start') : 'Stop server';
   useEffect(() => { setConfirmation(''); setError(''); }, [blocked, server.name]);
@@ -65,6 +66,7 @@ export function DeleteServerDialog({ server, onClose, onDeleted }: {
         <Status status={server.status}/>
       </div>
       <p>This permanently removes the server folder, including its worlds, settings, mods and plugins. Incomplete installation files are removed too.</p>
+      {(share?.reserved || share?.address) && <p>The tunnel stays reserved on playit.gg after deletion. To free the address first, cancel, turn off sharing in Overview and choose <strong>Release address</strong>.</p>}
       <div className="delete-server-backups">
         <FolderArchive size={18}/>
         <div><strong>Your backups stay available</strong><p>Ember creates a final local backup if there are server files to save. You can restore it from Backups. Existing local backups and Google Drive copies are kept.</p></div>

@@ -31,7 +31,7 @@ export interface CatalogVersion {
 }
 export interface SearchQuery { provider: Provider; query: string; type: 'modpack' | 'mod' | 'plugin'; minecraftVersion?: string; loader?: string; category?: string; sort?: 'relevance' | 'downloads' | 'updated' | 'newest'; offset?: number; limit?: number; }
 export interface SearchResult { projects: CatalogProject[]; total: number; offset: number; }
-export interface InstallRequest { name: string; kind: ServerKind; minecraftVersion: string; loaderVersion?: string; port?: number; minMemory?: number; maxMemory?: number; provider?: Provider; projectId?: string; versionId?: string; localArchive?: string; customJar?: string; }
+export interface InstallRequest { name: string; kind: ServerKind; minecraftVersion: string; loaderVersion?: string; port?: number; minMemory?: number; maxMemory?: number; provider?: Provider; projectId?: string; versionId?: string; localArchive?: string; customJar?: string; playit?: boolean; }
 export interface InstallJob { id: string; serverId: string; name: string; phase: InstallPhase; progress: number; message: string; startedAt: string; updatedAt: string; error?: string; warnings: string[]; }
 export interface DownloadTask { id: string; name: string; url: string; bytes: number; total: number; speed: number; status: 'queued' | 'downloading' | 'paused' | 'complete' | 'failed' | 'cancelled'; error?: string; }
 export interface LogLine { serverId: string; time: string; level: 'info' | 'warn' | 'error'; text: string; }
@@ -48,7 +48,22 @@ export interface DriveBackupState { serverId: string; status: 'idle' | 'waiting'
 export interface DriveDesktopStatus {installed:boolean;running:boolean;candidates:{path:string;label:string}[];folder?:string;recognized?:boolean;warning?:string;}
 export interface DriveStatus { configured: boolean; connected: boolean; connecting: boolean; mode?:'desktop'|'api'; desktop?:DriveDesktopStatus; clientId?: string; email?: string; displayName?: string; folderUrl?: string; error?: string; backups: DriveBackupState[]; }
 export interface Activity { id: string; time: string; title: string; detail: string; serverId?: string; }
-export interface Bootstrap { servers: ServerRecord[]; settings: AppSettings; jobs: InstallJob[]; downloads: DownloadTask[]; backups: BackupRecord[]; activity: Activity[]; host: HostStats; appVersion: string; drive: DriveStatus; }
+export interface PlayitServerStatus {
+  serverId: string;
+  enabled: boolean;
+  state: 'private' | 'waiting' | 'connecting' | 'ready' | 'error';
+  address?: string;
+  reserved?: boolean;
+  error?: string;
+}
+export interface PlayitStatus {
+  state: 'disconnected' | 'installing' | 'claiming' | 'linked' | 'error';
+  linked: boolean;
+  autoShareNew: boolean;
+  error?: string;
+  servers: PlayitServerStatus[];
+}
+export interface Bootstrap { servers: ServerRecord[]; settings: AppSettings; jobs: InstallJob[]; downloads: DownloadTask[]; backups: BackupRecord[]; activity: Activity[]; host: HostStats; appVersion: string; drive: DriveStatus; playit: PlayitStatus; }
 export interface ServerDetail { server: ServerRecord; stats?: ServerStats; logs: LogLine[]; mods: ModRecord[]; diagnostics: Diagnostic[]; properties: Record<string,string>; backups: BackupRecord[]; issues: CompatibilityIssue[]; }
 export interface SoftwareVersion { id: string; stable: boolean; javaVersion?: number; }
 export interface Commands {
@@ -59,6 +74,16 @@ export interface Commands {
   'app.runtimes': { input: undefined; output: JavaRuntime[] };
   'app.installJava': { input: { major: number }; output: JavaRuntime };
   'drive.status': { input: undefined; output: DriveStatus };
+  'playit.status': { input: undefined; output: PlayitStatus };
+  'playit.setup': { input: undefined; output: PlayitStatus };
+  'playit.reopen': { input: undefined; output: PlayitStatus };
+  'playit.cancel': { input: undefined; output: PlayitStatus };
+  'playit.manage': { input: undefined; output: PlayitStatus };
+  'playit.disconnect': { input: undefined; output: PlayitStatus };
+  'playit.retry': { input: undefined; output: PlayitStatus };
+  'playit.defaults': { input: {autoShareNew:boolean}; output: PlayitStatus };
+  'playit.share': { input: {id:string;enabled:boolean}; output: PlayitStatus };
+  'playit.release': { input: {id:string}; output: PlayitStatus };
   'drive.configure': { input: { clientId?: string; clientSecret?: string; credentialsFile?: string }; output: DriveStatus };
   'drive.connect': { input: undefined; output: DriveStatus };
   'drive.disconnect': { input: undefined; output: DriveStatus };
@@ -99,6 +124,6 @@ export interface Commands {
   'download.action': { input: { id: string; action: 'pause' | 'resume' | 'cancel' }; output: void };
 }
 export type CommandName = keyof Commands;
-export type AppEvent = { type: 'server'; data: ServerRecord } | { type: 'job'; data: InstallJob } | { type: 'download'; data: DownloadTask } | { type: 'log'; data: LogLine } | { type: 'stats'; data: ServerStats } | { type: 'activity'; data: Activity };
+export type AppEvent = { type: 'server'; data: ServerRecord } | { type: 'job'; data: InstallJob } | { type: 'download'; data: DownloadTask } | { type: 'log'; data: LogLine } | { type: 'stats'; data: ServerStats } | { type: 'activity'; data: Activity } | {type:'playit';data:PlayitStatus};
 export interface EmberApi { invoke<K extends CommandName>(method: K, input: Commands[K]['input']): Promise<Commands[K]['output']>; onEvent(callback: (event: AppEvent) => void): () => void; }
 declare global { interface Window { ember: EmberApi; } }

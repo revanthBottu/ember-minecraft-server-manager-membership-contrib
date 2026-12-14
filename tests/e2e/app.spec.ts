@@ -70,6 +70,12 @@ test('first launch, catalog, navigation, settings persistence and responsive lay
   await screenshot('02-home-1440.png');
   await page.getByRole('button',{name:'Create server',exact:true}).click();
   await expect(page.getByRole('heading',{name:'A new world starts here.'})).toBeVisible();
+  const creationShare = page.getByRole('dialog').getByRole('switch',{name:'Share publicly with playit.gg'});
+  await expect(creationShare).not.toBeChecked();
+  await creationShare.check();
+  await expect(creationShare).toBeChecked();
+  await expect(page.getByRole('dialog').getByRole('button',{name:'Set up playit.gg',exact:true})).toBeEnabled();
+  await creationShare.uncheck();
   await expect(page.getByRole('combobox',{name:'Minecraft version',exact:true})).toBeEnabled({timeout:30000});
   await screenshot('18-create-server.png');
   await page.getByRole('button',{name:'Velocity Proxy Connect your Minecraft servers',exact:true}).click();
@@ -137,6 +143,43 @@ test('first launch, catalog, navigation, settings persistence and responsive lay
   await page.getByRole('region', { name: 'Google Drive', exact: true }).scrollIntoViewIfNeeded();
   await noHorizontalOverflow();
   await page.screenshot({ path: path.join(screenshots,'24-google-drive-setup-1000.png'), animations: 'disabled' });
+});
+
+test('playit.gg stays opt-in across startup, navigation and existing-server changes',async()=>{
+  const root=path.resolve('.local/e2e',randomUUID());
+  const store=await Store.open(root,path.resolve('node_modules/sql.js/dist/sql-wasm.wasm'));
+  const id=randomUUID(),directory=path.join(root,'servers',id);
+  await fs.mkdir(directory,{recursive:true});
+  await fs.writeFile(path.join(directory,'server.properties'),'server-ip=127.0.0.1\nserver-port=25565\nonline-mode=true\n');
+  const server:ServerRecord={id,name:'Lantern Valley',kind:'vanilla',minecraftVersion:'1.21.1',directory,
+    status:'stopped',port:25565,minMemory:512,maxMemory:1024,eulaAccepted:false,createdAt:new Date().toISOString(),
+    runtimeVerified:false,jvmArgs:[]};
+  store.put('server',id,server);store.put('settings','app',{onboardingComplete:true});store.close();
+  await launch(root);
+  const visit=()=>page.getByRole('button',{name:server.name,exact:true}).click();
+  const share=()=>page.getByRole('region',{name:'Public access with playit.gg'});
+  const toggle=()=>share().getByRole('switch',{name:'Share publicly with playit.gg'});
+  await visit();
+  await expect(toggle()).not.toBeChecked();
+  await toggle().check();
+  await expect(share()).toContainText('Finish setup');
+  await expect(share().getByRole('button',{name:'Copy public address'})).toHaveCount(0);
+  await noHorizontalOverflow();
+  await page.getByRole('button',{name:'Settings',exact:true}).click();
+  const settings=page.getByRole('region',{name:'playit.gg',exact:true});
+  await expect(settings).toContainText('1 server is set to share');
+  await expect(settings.getByRole('button',{name:'Set up playit.gg',exact:true})).toBeEnabled();
+  await expect(settings.getByRole('switch',{name:'Automatically share new servers'})).toBeDisabled();
+  await desktop.close();
+  await launch(root);
+  await visit();await expect(toggle()).toBeChecked();
+  await toggle().uncheck();
+  await expect(toggle()).not.toBeChecked();
+  const current=await page.evaluate(()=>window.ember.invoke('playit.status',undefined));
+  expect(current).toMatchObject({linked:false,autoShareNew:false,servers:[{serverId:id,enabled:false,state:'private'}]});
+  await expect(fs.stat(path.join(root,'playit.enc'))).rejects.toThrow(/ENOENT/);
+  await expect(fs.stat(path.join(root,'playit'))).rejects.toThrow(/ENOENT/);
+  await expect(page.getByRole('region',{name:'Your connection'})).toContainText('Local only');
 });
 
 test('repeated quit remains intercepted until graceful shutdown completes', async () => {

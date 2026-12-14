@@ -26,6 +26,7 @@ import { DriveClient, type DriveApiReceipt, type DriveCredentials } from './clou
 import { DriveFolderClient, driveFolderReceipt, type DriveFolderReceipt, type DriveFolderIdentity } from './cloud/drive-folder';
 import { version as packageVersion } from '../../package.json';
 import { ServerAutomation } from './automation';
+import { PlayitManager, type PlayitOptions } from './playit/manager';
 import { renameWithRetry } from './atomic-rename';
 import { Store } from "./store";
 import { Catalog } from "./catalog";
@@ -71,6 +72,8 @@ export interface DesktopActions {
   setKey(key: string): void;
   getDriveCredentials?(): DriveCredentials | undefined;
   setDriveCredentials?(value: DriveCredentials | undefined): void;
+  getPlayitKey?(): string | undefined;
+  setPlayitKey?(value: string | undefined): void;
 }
 const exists = async (p: string) =>
   fs.access(p).then(
@@ -90,6 +93,7 @@ export class AppService {
   readonly drive: DriveClient;
   readonly driveFolder: DriveFolderClient;
   readonly automation: ServerAutomation;
+  readonly playit: PlayitManager;
   private active = new Map<string, Promise<void>>();
   private pending = new Set<Promise<unknown>>();
   private shutdownAbort = new AbortController();
@@ -116,7 +120,18 @@ export class AppService {
     private emit: (event: AppEvent) => void,
     private desktop: DesktopActions,
     private version = packageVersion,
+    playitOptions?: PlayitOptions,
   ) {
+    this.playit = new PlayitManager({
+      root, store, version, running: id => this.runtime.isRunning(id),
+      open: url => desktop.openExternal(url),
+      getKey: () => desktop.getPlayitKey?.(),
+      saveKey: value => {
+        if (!desktop.setPlayitKey) throw new Error('Secure playit.gg storage unavailable.');
+        desktop.setPlayitKey(value);
+      },
+      publish: data => emit({type:'playit',data}),
+    }, playitOptions);
     this.drive = new DriveClient({getCredentials:()=>desktop.getDriveCredentials?.(),setCredentials:value=>{
       if(!desktop.setDriveCredentials)throw new Error('Secure Google credential storage is unavailable in this environment.');desktop.setDriveCredentials(value);
     },openExternal:url=>desktop.openExternal(url)});
@@ -274,6 +289,7 @@ export class AppService {
     this.store.put("server", server.id, server);
     this.reservedPorts.delete(server.port);
     this.emit({ type: "server", data: server });
+    this.playit.changed(server);
   }
   saveJob(job: InstallJob) {
     this.store.put("job", job.id, job);
@@ -335,6 +351,7 @@ export class AppService {
       host: this.host(),
       appVersion: this.version,
       drive: this.driveStatus(),
+      playit: this.playit.status(),
     };
   }
   private stopped(id: string) {
@@ -440,6 +457,7 @@ export class AppService {
       throw error;
     }
     this.store.put("request", server.id, request);
+    this.playit.created(server,request);
     const now = new Date().toISOString();
     const job: InstallJob = {
       id: randomUUID(),
@@ -688,6 +706,7 @@ export class AppService {
             "Server port configuration differs from Ember. Save the desired port in Server Settings.",
           );
         if(this.closing||automaticGuard&&!automaticGuard())throw new Error('Automatic start was cancelled.');
+        this.playit.beforeStart(server, props);
         await this.runtime.start(server);
       }
       if (action === "stop") await this.runtime.stop(id);
@@ -704,6 +723,7 @@ export class AppService {
         return this.create({
           ...request,
           port: undefined,
+          playit: false,
           name: server.name + " (retry)",
         });
       }
@@ -820,6 +840,7 @@ export class AppService {
         throw error;
       }
       this.forcedDriveBackups.delete(id);
+      this.playit.removed(id);
       for (const {retired} of moved) {
         try {
           await safePath(volume, relative(volume, retired));
@@ -1315,6 +1336,26 @@ export class AppService {
       case "app.bootstrap":
         result = this.bootstrap();
         break;
+      case "playit.status":
+        result = this.playit.status(); break;
+      case "playit.setup":
+        this.playit.setup(); result = this.playit.status(); break;
+      case "playit.reopen":
+        await this.playit.reopen(); result = this.playit.status(); break;
+      case "playit.cancel":
+        this.playit.cancel(); result = this.playit.status(); break;
+      case "playit.manage":
+        await this.playit.manage(); result = this.playit.status(); break;
+      case "playit.disconnect":
+        await this.playit.disconnect(); result = this.playit.status(); break;
+      case "playit.retry":
+        this.playit.retry(); result = this.playit.status(); break;
+      case "playit.defaults":
+        this.playit.defaults(p.autoShareNew); result = this.playit.status(); break;
+      case "playit.share":
+        this.playit.setShare(p.id,p.enabled); result = this.playit.status(); break;
+      case "playit.release":
+        await this.playit.release(p.id); result = this.playit.status(); break;
       case "app.settings": {
         const { curseforgeApiKey, ...changes } = p;
         if(changes.googleDriveMode&&changes.googleDriveMode!==this.settings().googleDriveMode){this.driveSelection++;this.cancelDriveWork();await this.drive.disconnect();this.resetDriveStates();}
@@ -1849,6 +1890,7 @@ export class AppService {
     this.drive.shutdown();
     if (this.scheduler) clearInterval(this.scheduler);
     await Promise.all([
+      this.playit.shutdown(),
       this.automation.shutdown(),
       this.downloads.shutdown(),
       this.runtime.shutdown(),
