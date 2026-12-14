@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer, createConnection, isIPv4, type Server, type Socket } from 'node:net';
 import { once } from 'node:events';
-import { type AgentData, type Tunnel, PlayitApi, PlayitError } from './api';
+import { type AgentData, type Tunnel, PlayitApi, PlayitError, unspecifiedAgent } from './api';
 
 const host = '127.0.0.1';
 async function listen(listener: Server, signal: AbortSignal) {
@@ -160,7 +160,9 @@ export class AgentGateway {
           break;
         case '/agents/routing/get':
           data = await api.route(key, signal);
-          if (data.agent_id !== agentId)
+          // playit.gg can return shared relay endpoints with a nil UUID.
+          // Identity is established by the authenticated agent run data.
+          if (data.agent_id !== unspecifiedAgent && data.agent_id !== agentId)
             throw new PlayitError(
               'playit.gg returned a different agent. Reconnect from Settings.',
               'account',

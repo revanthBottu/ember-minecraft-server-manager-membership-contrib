@@ -283,6 +283,7 @@ export class AppService {
     this.scheduler = setInterval(() => this.queueSchedules(), 30_000);
     this.scheduler.unref();
     if(this.settings().googleDriveMode==='desktop')await this.refreshDriveDesktop();
+    this.playit.initialize();
     this.automation.startConfigured();
   }
   saveServer(server: ServerRecord) {

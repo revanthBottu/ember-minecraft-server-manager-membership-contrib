@@ -25,6 +25,7 @@ export class AgentSession {
   private abort = new AbortController();
   private gateway: AgentGateway;
   private started = false;
+  private registered = false;
   private active = new Map<string, string>();
   readonly agentId: string;
 
@@ -53,8 +54,8 @@ export class AgentSession {
   ready(id: string) {
     return this.bindings.get(id)?.ready === true;
   }
-  hasRoutes() {
-    return [...this.bindings.values()].some((b) => b.route);
+  get online() {
+    return this.registered;
   }
   drop(id: string) {
     const b = this.bindings.get(id);
@@ -96,14 +97,16 @@ export class AgentSession {
       binding.route = route;
       this.activate(binding);
     }
-    if (this.started || !this.hasRoutes()) return;
+    // playit.gg waits for agent registration to finish its setup wizard.
+    // A linked but idle agent receives an empty set of allowed destinations.
+    if (this.started) return;
     this.started = true;
     const base = await this.gateway.open();
     signal.throwIfAborted();
-    if (!this.hasRoutes()) return;
     try {
       await this.daemon.start(base, this.gateway.token, (running, error, active) => {
         if (signal.aborted) return;
+        this.registered = running && !error;
         if (error) {
           this.callbacks.failed('The local playit.gg agent stopped. Retry the connection.');
           return;
@@ -121,6 +124,7 @@ export class AgentSession {
     }
   }
   async close() {
+    this.registered = false;
     this.abort.abort();
     for (const b of this.bindings.values()) b.relay.block();
     this.gateway.close();

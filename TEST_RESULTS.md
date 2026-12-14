@@ -1,5 +1,12 @@
 ﻿# Test evidence
 
+## 0.2.1 playit.gg setup fix on Windows x64, December 14, 2026
+
+- The real signed playit.gg agent successfully registered using an existing browser-approved link. The packaged app displayed **Agent online** with no Minecraft servers started or shared. It remained online at a second check 65 seconds later.
+- Live routing returned a shared endpoint list with an all-zero routing ID. A regression test accepts that response, rejects an unrelated nonzero routing ID and requires a real ID for the authenticated agent record.
+- The local Minecraft 1.21.1 integration check used simulated provider and daemon responses. The agent stayed online before the first game launch, after disabling the only share and after stopping the game. All three Minecraft protocol checks, active connection cutoffs, address reuse after a port change, world saving and clean shutdowns passed.
+- TypeScript, the production build, 782 Vitest tests, seven Playwright workflows, 53 packaged checks and a separate live browser claim and cancellation check passed. No external player join or new public game allocation was attempted.
+
 ## 0.2.0 playit.gg checks on Windows x64, December 14, 2026
 
 - TypeScript, the production build, **776 Vitest tests across 45 files** and **seven Playwright desktop workflows** passed. Tests include opt-in defaults, credential encryption, canceled browser claims, two simultaneous servers, duplicate request recovery, a temporary outage, account limits, untrusted requests, address release and private restoration.

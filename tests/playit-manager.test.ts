@@ -113,6 +113,19 @@ class Fixture {
       destination: '127.0.0.1:' + t.agent_config.fields.find((f) => f.name === 'local_port')!.value,
     }));
   }
+  // The daemon is already running before the first game is ready. Wait for
+  // the gateway's actual routing table, independently of the child lifecycle.
+  async routes(count: number) {
+    return vi.waitFor(
+      async () => {
+        expect(this.connection !== undefined).toBe(true);
+        const routes = await this.poll();
+        expect(routes).toHaveLength(count);
+        return routes;
+      },
+      { interval: 15, timeout: 6500 },
+    );
+  }
 }
 let root: string, store: Store, manager: PlayitManager, f: Fixture;
 function open() {
@@ -192,6 +205,7 @@ describe('playit.gg setup', () => {
     manager.setup();
     await wait(() => expect(f.opens.length).toBe(1));
     expect(manager.status().state).toBe('claiming');
+    expect(f.starts).toBe(0);
     await manager.reopen();
     expect(f.opens[1] === f.opens[0] && /^https:\/\/playit\.gg\/claim\/[a-f\d]{16}$/.test(f.opens[0])).toBe(
       true,
@@ -200,11 +214,17 @@ describe('playit.gg setup', () => {
     f.state = 'UserAccepted';
     await wait(() => expect(manager.status().linked).toBe(true));
     expect(f.key === f.exchange).toBe(true);
+    const idle = await f.routes(0);
+    expect(f.starts).toBe(1);
+    expect(manager.status()).toMatchObject({ linked: true, agent: 'connecting', servers: [] });
+    f.connection!.listener(true, undefined, idle);
+    expect(manager.status()).toMatchObject({ linked: true, agent: 'online', servers: [] });
+    expect(f.events.at(-1)?.agent).toBe('online');
+    expect(f.requests).not.toContain('/v1/tunnels/create');
     const disk = await fs.readFile(path.join(root, 'state.sqlite'));
     for (const value of [f.exchange, f.opens[0].split('/').pop()!]) {
       expect(JSON.stringify(f.events).includes(value) || disk.includes(value)).toBe(false);
     }
-    expect(f.starts).toBe(0);
     await manager.manage();
     expect(f.opens.at(-1)).toBe('https://playit.gg/account/tunnels');
   });
@@ -222,6 +242,8 @@ describe('playit.gg setup', () => {
     expect(f.key).toBeUndefined();
     expect(f.requests).toEqual(['/claim/setup']);
     expect(manager.status().state).toBe('disconnected');
+    expect(manager.status().agent).toBe('offline');
+    expect(f.starts).toBe(0);
     await expect(manager.reopen()).rejects.toThrow('setup');
   });
   it.each(['browser', 'download', 'rejection'])('safely handles %s errors and can retry', async (failure) => {
@@ -247,6 +269,94 @@ describe('playit.gg setup', () => {
     run(a);
     expect(view(a).state).toBe('waiting');
     expect(f.requests).toEqual([]);
+  });
+});
+
+describe('playit.gg idle agent lifecycle', () => {
+  it('leaves an unlinked profile offline without installing, calling the provider or opening a browser', async () => {
+    f.key = undefined;
+    manager.initialize();
+    await manager.shutdown();
+    expect(manager.status()).toMatchObject({ linked: false, agent: 'offline' });
+    expect(f.installs).toBe(0);
+    expect(f.starts).toBe(0);
+    expect(f.requests).toEqual([]);
+    expect(f.opens).toEqual([]);
+  });
+  it('connects a saved link on launch without any games, ignores other tunnels and stops on quit', async () => {
+    f.tunnels.push({
+      id: randomUUID(),
+      name: 'Unrelated',
+      internal_id: 80,
+      port_type: 'tcp',
+      port_count: 1,
+      display_address: 'unrelated.example.org',
+      tunnel_type: 'minecraft-java',
+      disabled_reason: null,
+    });
+    manager.initialize();
+    const idle = await f.routes(0);
+    expect(f.starts).toBe(1);
+    expect(manager.status().agent).toBe('connecting');
+    const old = f.connection!.listener;
+    old(true, undefined, idle);
+    expect(manager.status()).toMatchObject({ linked: true, agent: 'online', servers: [] });
+    expect(f.requests).toEqual(['/v1/agents/rundata']);
+    expect(f.opens).toEqual([]);
+    await manager.shutdown();
+    expect(f.stops).toBe(1);
+    expect(f.connection === undefined).toBe(true);
+    const updates = f.events.length;
+    old(true, undefined, []);
+    expect(f.events).toHaveLength(updates);
+  });
+  it('keeps a verified but private game inaccessible through connection changes and late callbacks', async () => {
+    const s = server();
+    run(s);
+    manager.initialize();
+    const idle = await f.routes(0);
+    const report = f.connection!.listener;
+    report(true, undefined, idle);
+    expect(manager.status().agent).toBe('online');
+    expect(view(s)).toMatchObject({ enabled: false, state: 'private' });
+    report(false);
+    expect(manager.status()).toMatchObject({ linked: true, agent: 'connecting' });
+    report(true, undefined, idle);
+    expect(manager.status().agent).toBe('online');
+    expect(await f.poll()).toEqual([]);
+    expect(f.starts).toBe(1);
+    expect(f.tunnels).toEqual([]);
+    await manager.disconnect();
+    report(true, undefined, idle);
+    expect(manager.status()).toMatchObject({ linked: false, agent: 'offline' });
+    expect(view(s)).toMatchObject({ enabled: false, state: 'private' });
+    expect(f.stops).toBe(1);
+    expect(store.server(s.id).status).toBe('running');
+  });
+  it('can retry a provider outage and restart a failed idle agent without another approval', async () => {
+    f.offline = true;
+    manager.initialize();
+    await wait(() => expect(manager.status().state).toBe('error'));
+    expect(manager.status()).toMatchObject({ linked: true, agent: 'offline' });
+    expect(f.starts).toBe(0);
+    f.offline = false;
+    manager.retry();
+    await f.routes(0);
+    const old = f.connection!.listener;
+    old(true, undefined, []);
+    expect(manager.status().agent).toBe('online');
+    old(false, f.exchange);
+    await wait(() => expect(f.stops).toBe(1));
+    expect(manager.status()).toMatchObject({ linked: true, agent: 'offline', state: 'error' });
+    expect(JSON.stringify(f.events).includes(f.exchange)).toBe(false);
+    manager.retry();
+    await wait(() => expect(f.starts).toBe(2));
+    old(true, undefined, []);
+    expect(manager.status().agent).toBe('connecting');
+    f.connection!.listener(true, undefined, await f.routes(0));
+    expect(manager.status()).toMatchObject({ linked: true, agent: 'online', state: 'linked' });
+    expect(f.requests.every((path) => path === '/v1/agents/rundata')).toBe(true);
+    expect(f.opens).toEqual([]);
   });
 });
 
@@ -288,12 +398,14 @@ describe('per-server sharing and cleanup', () => {
     expect(f.tunnels[0].name.includes(s.name)).toBe(false);
     manager.retry();
     await wait(() => expect(view(s).address).toBe('world-0.example.org'));
-    expect(f.starts).toBe(0);
+    const idle = await f.routes(0);
+    f.connection!.listener(true, undefined, idle);
+    expect(manager.status().agent).toBe('online');
     change(s, 'starting');
     expect(view(s).state).toBe('waiting');
+    expect(await f.poll()).toEqual([]);
     run(s);
-    await wait(() => expect(f.starts).toBe(1));
-    const active = await f.poll(),
+    const active = await f.routes(1),
       old = f.connection!;
     expect(view(s).state).toBe('connecting');
     old.listener(true, undefined, [{ id: active[0].id, destination: '127.0.0.1:1' }]);
@@ -301,10 +413,40 @@ describe('per-server sharing and cleanup', () => {
     old.listener(true, undefined, active);
     expect(view(s).state).toBe('ready');
     change(s, 'stopping');
-    expect(f.stops).toBe(1);
+    expect(f.stops).toBe(0);
+    expect(await f.poll()).toEqual([]);
     old.listener(true, undefined, active);
     expect(view(s).state).toBe('waiting');
+    expect(manager.status().agent).toBe('online');
+    expect(await f.poll()).toEqual([]);
     expect(f.tunnels.length).toBe(1);
+  });
+  it('withdraws the last route immediately without logging the idle agent out', async () => {
+    const s = server();
+    run(s);
+    manager.setShare(s.id, true);
+    const active = await f.routes(1);
+    const report = f.connection!.listener;
+    report(true, undefined, active);
+    expect(view(s).state).toBe('ready');
+    manager.setShare(s.id, false);
+    expect(view(s)).toMatchObject({ enabled: false, reserved: true, state: 'private' });
+    expect(await f.poll()).toEqual([]);
+    report(true, undefined, active);
+    expect(await f.poll()).toEqual([]);
+    expect(manager.status().agent).toBe('online');
+    expect(store.server(s.id).status).toBe('running');
+    expect(f.starts).toBe(1);
+    expect(f.stops).toBe(0);
+    report(true, undefined, []);
+    manager.setShare(s.id, true);
+    const restored = await f.routes(1);
+    expect(restored[0].id).toBe(active[0].id);
+    expect(view(s).state).toBe('connecting');
+    report(true, undefined, restored);
+    expect(view(s).state).toBe('ready');
+    expect(f.starts).toBe(1);
+    expect(f.tunnels).toHaveLength(1);
   });
   it.each<[string, string]>([
     ['server-ip', ''],
@@ -316,8 +458,9 @@ describe('per-server sharing and cleanup', () => {
     run(s, { [key]: value });
     manager.setShare(s.id, true);
     expect(view(s).state).toBe('error');
-    await wait(() => expect(f.requests.length).toBeGreaterThan(0));
-    expect(f.starts).toBe(0);
+    await f.routes(0);
+    expect(f.starts).toBe(1);
+    expect(view(s).state).toBe('error');
   });
   it('requires EULA consent even for a verified game, but supports a verified Velocity proxy separately', async () => {
     const game = server(),
@@ -331,9 +474,7 @@ describe('per-server sharing and cleanup', () => {
     }
     await wait(() => expect(f.tunnels.length).toBe(2));
     manager.retry();
-    await wait(() => expect(f.starts).toBe(1));
-    const routes = await f.poll();
-    expect(routes).toHaveLength(1);
+    const routes = await f.routes(1);
     f.connection!.listener(true, undefined, routes);
     expect(view(proxy).state).toBe('ready');
     expect(view(game).state).toBe('error');
@@ -348,9 +489,7 @@ describe('per-server sharing and cleanup', () => {
     await wait(() => expect(f.tunnels).toHaveLength(2));
     f.tunnels.push({ ...f.tunnels[0], id: randomUUID(), name: 'unrelated', internal_id: 100 });
     manager.retry();
-    await wait(() => expect(f.starts).toBe(1));
-    const routes = await f.poll();
-    expect(routes).toHaveLength(2);
+    const routes = await f.routes(2);
     expect(routes[0].destination).not.toBe(routes[1].destination);
     const listener = f.connection!.listener;
     listener(true, undefined, routes);
@@ -369,6 +508,7 @@ describe('per-server sharing and cleanup', () => {
     expect(f.key).toBeUndefined();
     expect(f.tunnels).toHaveLength(3);
     expect(view(a).enabled || view(b).enabled).toBe(false);
+    expect(manager.status().agent).toBe('offline');
   });
   it('requires local opt-out and verified ownership before releasing an allocation', async () => {
     const s = server();
@@ -402,7 +542,7 @@ describe('per-server sharing and cleanup', () => {
     manager.setShare(s.id, true);
     run(s);
     await wait(() => expect(view(s).error).toMatch(/limits/));
-    expect(f.starts).toBe(0);
+    await f.routes(0);
     const previous = f.requests.length;
     manager.changed(s);
     await wait(() => expect(f.requests.length).toBeGreaterThan(previous));
@@ -411,7 +551,7 @@ describe('per-server sharing and cleanup', () => {
     manager.retry();
     await wait(() => expect(f.tunnels.length).toBe(1));
     manager.retry();
-    await wait(() => expect(f.starts).toBe(1));
+    await f.routes(1);
     f.connection!.listener(false, f.exchange);
     expect(view(s).state).toBe('error');
     expect(view(s).error?.includes(f.exchange)).toBe(false);
@@ -423,8 +563,8 @@ describe('per-server sharing and cleanup', () => {
     manager.setShare(s.id, true);
     await wait(() => expect(f.tunnels.length).toBe(1));
     manager.retry();
-    await wait(() => expect(f.starts).toBe(1));
-    f.connection!.listener(true, undefined, await f.poll());
+    const routes = await f.routes(1);
+    f.connection!.listener(true, undefined, routes);
     const count = f.requests.length;
     f.offline = true;
     manager.retry();
@@ -442,18 +582,20 @@ describe('per-server sharing and cleanup', () => {
     manager.setShare(s.id, true);
     await wait(() => expect(f.tunnels.length).toBe(1));
     manager.retry();
-    await wait(() => expect(f.starts).toBe(1));
-    f.connection!.listener(true, undefined, await f.poll());
+    const routes = await f.routes(1);
+    f.connection!.listener(true, undefined, routes);
     expect(view(s).state).toBe('ready');
     f.tunnels[0].disabled_reason = 'suspended';
     manager.retry();
-    await wait(() => expect(f.stops).toBe(1));
-    expect(view(s).state).toBe('error');
+    await wait(() => expect(view(s).state).toBe('error'));
+    expect(await f.poll()).toEqual([]);
+    expect(f.stops).toBe(0);
     f.tunnels[0].disabled_reason = null;
     f.tunnels[0].tunnel_type = 'minecraft-bedrock';
     manager.retry();
     await wait(() => expect(view(s).error).toMatch(/Java TCP/));
     expect(f.starts).toBe(1);
+    expect(await f.poll()).toEqual([]);
   });
   it('drops the sharing preference when the local server is archived and restored', async () => {
     const s = server();

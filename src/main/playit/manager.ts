@@ -64,6 +64,11 @@ export class PlayitManager {
     this.api = new PlayitApi(options.fetch);
     this.daemon = options.daemon ?? new PlayitDaemon(host.root);
   }
+  initialize() {
+    // Browser approval links an agent, independently of any Minecraft server.
+    // Reconnect it on launch even if there are no public routes.
+    this.queue();
+  }
   private get store() {
     return this.host.store;
   }
@@ -123,6 +128,7 @@ export class PlayitManager {
             ? 'linked'
             : 'disconnected',
       linked,
+      agent: !linked || this.error ? 'offline' : this.session?.online ? 'online' : 'connecting',
       autoShareNew: this.auto(),
       error: this.error,
       servers: this.store.servers().map((s) => this.describe(s, linked)),
@@ -300,7 +306,6 @@ export class PlayitManager {
   }
   private drop(id: string) {
     this.session?.drop(id);
-    if (this.session && !this.session.hasRoutes()) this.closeSession();
   }
   private closeSession() {
     if (!this.session) return;
@@ -368,18 +373,14 @@ export class PlayitManager {
     const key = this.host.getKey();
     if (!key) return;
     const servers = this.store.servers().filter((s) => installed(s) && this.share(s.id)?.enabled);
-    if (!servers.length) {
-      this.closeSession();
-      return;
-    }
     const data = await this.api.data(key, signal).catch((error) => {
       // Brief API outages should not kick players from a healthy tunnel.
       // Local stop and account revocation never use this grace period.
       if (
         error instanceof PlayitError &&
         error.kind === 'temporary' &&
-        this.session?.hasRoutes() &&
-        Date.now() - this.lastProviderCheck < 45_000
+        this.session?.online &&
+        Date.now() - this.lastProviderCheck < 60_000
       ) {
         this.later(10_000);
         return;
@@ -411,14 +412,9 @@ export class PlayitManager {
     }
     signal.throwIfAborted();
     const current = routes.filter(this.valid);
-    if (!current.length) {
-      this.closeSession();
-      return;
-    }
     if (this.session?.agentId !== data.agent_id) this.closeSession();
     await this.ending;
     signal.throwIfAborted();
-    if (!current.some(this.valid)) return;
     if (!this.session) {
       const session: AgentSession = new AgentSession(this.daemon, this.api, key, data, {
         changed: () => this.notify(),
@@ -439,8 +435,7 @@ export class PlayitManager {
       if (this.session !== session) return;
       throw error;
     }
-    if (this.session && !this.session.hasRoutes()) this.closeSession();
-    this.later(15_000);
+    this.later(current.length ? 15_000 : 30_000);
   }
   private async resolve(id: string, share: Share, data: AgentData, key: string, signal: AbortSignal) {
     const fail = (text: string) => new PlayitError(text, 'rejected');

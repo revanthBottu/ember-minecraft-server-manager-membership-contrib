@@ -59,6 +59,7 @@ export interface PlayitServerStatus {
 export interface PlayitStatus {
   state: 'disconnected' | 'installing' | 'claiming' | 'linked' | 'error';
   linked: boolean;
+  agent: 'offline' | 'connecting' | 'online';
   autoShareNew: boolean;
   error?: string;
   servers: PlayitServerStatus[];

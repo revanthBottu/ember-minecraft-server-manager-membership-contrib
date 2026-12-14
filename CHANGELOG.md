@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 - 2026-12-14
+
+- Fixed playit.gg setup getting stuck on **Agent is offline**. Ember connects the agent immediately after browser approval and on subsequent launches, even without a running game.
+- Accepted shared routing endpoints with an unspecified ID while keeping agent identity and game routing checks in place.
+- Added live agent connection status to Settings. Stopping the last shared server shuts off its public traffic and leaves the agent available for the next start.
+
 ## 0.2.0 - 2026-12-14
 
 - Set up the official playit.gg agent in Settings, approve it in your browser and choose which Minecraft servers to make public. New servers can opt in automatically.

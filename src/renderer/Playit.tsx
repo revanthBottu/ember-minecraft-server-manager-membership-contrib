@@ -90,10 +90,14 @@ export function PlayitSettings() {
     <div className="playit-heading">
       <span className="playit-emblem"><Globe size={21} /></span>
       <div><h2>playit.gg</h2><p>Give friends a public Minecraft address without port forwarding.</p></div>
-      <Badge tone={status.state === 'error' ? 'red' : status.linked ? 'green' : 'neutral'}>
-        {status.state === 'error' ? 'Needs attention' : status.linked ? 'Linked' : setup ? 'Setting up' : 'Not linked'}
+      <Badge tone={status.state === 'error' ? 'red' : status.agent === 'online' ? 'green' : status.linked ? 'amber' : 'neutral'}>
+        {status.state === 'error' ? status.linked ? 'Agent offline' : 'Needs attention'
+          : status.agent === 'online' ? 'Agent online' : status.linked ? 'Connecting agent…' : setup ? 'Setting up' : 'Not linked'}
       </Badge>
     </div>
+    {status.linked && !status.error && <p role="status">{status.agent === 'online'
+      ? 'The agent is connected. Only servers with public sharing turned on can receive players through playit.gg.'
+      : 'Account linked. Keep Ember open while the agent connects. You can leave your server stopped.'}</p>}
     {!status.linked && !setup && <p>Ember installs the local agent and opens your browser for approval. Players only need Minecraft.</p>}
     <PendingShares status={status} />
     <SetupActions controls={controls} settings />

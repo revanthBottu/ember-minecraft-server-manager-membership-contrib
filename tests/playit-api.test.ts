@@ -190,6 +190,32 @@ describe('playit.gg provider boundaries', () => {
       { name: 'local_port', value: '42542' },
     ]);
   });
+  it('accepts a shared routing response but never a nil agent identity or a different agent', async () => {
+    const nil = '00000000-0000-0000-0000-000000000000';
+    let routeId: string = nil;
+    const api = new PlayitApi(async (url) =>
+      new URL(String(url)).pathname === '/v1/agents/rundata'
+        ? ok({ ...sample, agent_id: nil })
+        : ok({ agent_id: routeId, targets4: ['192.0.2.3'], targets6: [], disable_ip6: false }),
+    );
+    await expect(api.data(key, signal)).rejects.toThrow('unexpected');
+    const onError = vi.fn();
+    gateway = new AgentGateway({ api, key, agentId: agent_id, permissions, selected: () => [], onError });
+    const base = await gateway.open();
+    const getRoute = () =>
+      fetch(base + '/agents/routing/get', {
+        method: 'POST',
+        body: '{}',
+        headers: { Authorization: 'Agent-Key ' + gateway!.token },
+      });
+    const shared = await getRoute();
+    expect(shared.ok).toBe(true);
+    expect((await shared.json()).data.targets4).toEqual(['192.0.2.3']);
+    expect(onError).not.toHaveBeenCalled();
+    routeId = randomUUID();
+    expect((await getRoute()).status).toBe(502);
+    expect(onError).toHaveBeenCalledOnce();
+  });
   it('restricts registration and routing to the two daemon requests', async () => {
     const paths: string[] = [];
     const reply = randomBytes(32).toString('hex');

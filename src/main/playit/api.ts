@@ -4,6 +4,7 @@ import { z } from 'zod';
 // agent key to the fixed HTTPS origin, never to redirects or the renderer.
 const service = 'https://api.playit.gg';
 const uuid = z.guid();
+export const unspecifiedAgent = '00000000-0000-0000-0000-000000000000';
 const tunnel = z.object({
   id: uuid,
   name: z.string().max(512),
@@ -12,7 +13,7 @@ const tunnel = z.object({
   tunnel_type: z.string().nullish(),
 });
 const snapshot = z.object({
-  agent_id: uuid,
+  agent_id: uuid.refine((id) => id !== unspecifiedAgent),
   permissions: z.object({
     is_self_managed: z.literal(true),
     has_premium: z.boolean(),

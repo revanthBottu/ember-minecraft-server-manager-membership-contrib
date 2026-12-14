@@ -52,7 +52,7 @@ try {
     Object.keys(pending)
       .filter((k) => pending[k] !== undefined)
       .sort(),
-    ['autoShareNew', 'linked', 'servers', 'state'],
+    ['agent', 'autoShareNew', 'linked', 'servers', 'state'],
   );
   assert.equal(pending.state, 'claiming');
   assert.equal(pending.linked, false);
@@ -65,6 +65,7 @@ try {
   assert.equal(result.state, 'disconnected');
   assert.equal(result.linked, false);
   assert.equal(result.autoShareNew, false);
+  assert.equal(result.agent, 'offline');
   assert.deepEqual(result.servers, []);
   await assert.rejects(fs.stat(path.join(root, 'playit.enc')), { code: 'ENOENT' });
   console.log(

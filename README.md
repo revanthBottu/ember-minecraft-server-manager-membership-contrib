@@ -8,12 +8,12 @@ A Windows desktop app for creating and managing **Minecraft Java Edition servers
 
 ## Download and get started
 
-Download **0.2.0** for **Windows x64**. The [live test matrix](docs/MODPACK_TESTS.md) lists the exact Modrinth and CurseForge releases tested during development of 0.1.2.
+Download **0.2.1** for **Windows x64**. The [live test matrix](docs/MODPACK_TESTS.md) lists the exact Modrinth and CurseForge releases tested during development of 0.1.2.
 
 | Download | Use |
 | --- | --- |
-| [Ember Setup 0.2.0](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.2.0/Ember-Setup-0.2.0-x64.exe) | Install Ember for your Windows user |
-| [Ember Portable 0.2.0](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.2.0/Ember-Portable-0.2.0-x64.exe) | Run directly and keep your settings between launches |
+| [Ember Setup 0.2.1](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.2.1/Ember-Setup-0.2.1-x64.exe) | Install Ember for your Windows user |
+| [Ember Portable 0.2.1](https://github.com/schekuri4/ember-minecraft-server-manager/releases/download/v0.2.1/Ember-Portable-0.2.1-x64.exe) | Run directly and keep your settings between launches |
 
 This is an early, unsigned release. Windows may show an unknown-publisher warning. The production executable and portable launcher have smoke-test evidence; the NSIS install/uninstall workflow has not yet been verified in an isolated Windows environment. See [test results](TEST_RESULTS.md).
 
@@ -46,7 +46,9 @@ Ember reserves an address for an opted-in server. Traffic starts only after Mine
 
 To free an allocation, turn off sharing, then select **Release address** in Overview before deleting the server or disconnecting. This permanently gives up that address. **Disconnect playit.gg** stops Ember’s agent, clears sharing preferences and removes its encrypted key from this PC. Manage any remaining reservations in your [playit.gg account](https://playit.gg/account/tunnels).
 
-If setup stalls, use **Reopen browser** or cancel and try again. If sharing fails, check email verification and available agent and tunnel slots on playit.gg, then choose **Retry connection**. Ember uses a dedicated agent. Leave existing standalone agents and their secrets separate.
+The playit.gg agent connects as soon as you approve Ember and reconnects whenever Ember opens. Look for **Agent online** in Settings, even when all Minecraft servers are stopped. The agent stays connected while Ember is open. Each game still needs its own sharing switch and a successful start before it can accept players.
+
+If the browser says **Agent is offline** after approving 0.2.0, close the old app and open 0.2.1. Ember will reuse the saved approval. If approval is still pending, choose **Reopen browser**. If sharing fails, check email verification and available agent and tunnel slots on playit.gg, then choose **Retry connection**. Ember uses a dedicated agent. Leave existing standalone agents and their secrets separate.
 
 ## Delete or recover a server
 

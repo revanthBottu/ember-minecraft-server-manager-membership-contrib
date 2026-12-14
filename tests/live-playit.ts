@@ -85,7 +85,11 @@ class LocalPlayit {
     if (current !== this.connection) return;
     assert(result.ok && run.status === 'success');
     const tunnels = run.data.tunnels;
-    if (!tunnels.length) return;
+    if (!tunnels.length) {
+      this.port = undefined;
+      current.onStatus(true, undefined, []);
+      return;
+    }
     assert(tunnels.length === 1 && tunnels[0].id === this.tunnel);
     const fields = new Map<string, string>(tunnels[0].agent_config.fields.map(
       ({name, value}: {name: string; value: string}) => [name, value],
@@ -192,6 +196,14 @@ async function main() {
   try {
     await app.initialize();
     assert(!(await status())?.enabled);
+    const idleDeadline = Date.now() + 10_000;
+    while (Date.now() < idleDeadline) {
+      await fixture.poll();
+      if ((await app.invoke('playit.status', undefined)).agent === 'online') break;
+      await sleep(100);
+    }
+    assert.equal((await app.invoke('playit.status', undefined)).agent,'online');
+    assert(!fixture.port && fixture.allocations === 0, 'Idle agent exposed an unselected game');
     await share(true);
     assert((await status())?.state === 'waiting' && !fixture.port);
     await consent();
@@ -199,6 +211,9 @@ async function main() {
     await app.invoke('server.action', {id, action: 'start'});
     const first = await ready();
     await assertCutoff(first, () => share(false));
+    await fixture.poll();
+    assert(!fixture.port);
+    assert.equal((await app.invoke('playit.status', undefined)).agent,'online');
     assert((await status())?.state === 'private');
     assert.equal((await queryStatus(port, host)).version?.name, server.minecraftVersion);
     await share(true);
@@ -215,6 +230,9 @@ async function main() {
     assert(await portAvailable(port));
     assert.equal(fixture.allocations, 1, 'Re-enabling or restarting should reuse the existing address');
     await assertCutoff(third, stop);
+    await fixture.poll();
+    assert(!fixture.port);
+    assert.equal((await app.invoke('playit.status', undefined)).agent,'online');
     assert(await portAvailable(changed));
     assert.equal(app.runtime.logs(id).filter(line => line.text === 'Server process exited with code 0.').length, 2);
     assert((await fs.stat(await safePath(directory, 'world/level.dat'))).size > 0);
@@ -225,7 +243,7 @@ async function main() {
   await fs.rm(root, {recursive: true, maxRetries: 4});
   const report = {
     version: source.minecraftVersion, provider: 'simulated', daemon: 'simulated', publicTraffic: false,
-    relayStatusChecks: 3, activeSessionCutoffs: 3, sameAddress: true, portChanged: true,
+    relayStatusChecks: 3, activeSessionCutoffs: 3, idleAgentConnected: true, sameAddress: true, portChanged: true,
     localGameAvailableWhilePrivate: true, cleanExits: 2, worldSaved: true,
   };
   await fs.writeFile(path.join(run, 'results.json'), JSON.stringify(report, null, 2) + '\n', {flag: 'wx'});
