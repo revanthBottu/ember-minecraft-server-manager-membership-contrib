@@ -51,6 +51,8 @@ class LocalPlayit {
       this.allocations++;
       return success({id: this.tunnel});
     }
+    if (url.pathname === '/v1/tunnels/list')
+      return success({tunnels:this.name?[{id:this.tunnel,port_count:1}]:[]});
     assert(url.pathname === '/v1/agents/rundata', 'Unexpected provider API operation');
     const tunnels = !this.name ? [] : [{
       id: this.tunnel, internal_id: 137, name: this.name, display_address: address,
@@ -168,19 +170,19 @@ async function main() {
     openFolder: async () => {}, exportFile: async () => null, openExternal: async () => assert.fail('Unexpected browser launch'),
     getPlayitKey: fixture.getPlayitKey, setPlayitKey: fixture.setPlayitKey,
   }, undefined, {daemon: fixture, fetch: fixture.fetch});
-  const status = async () => (await app.invoke('playit.status', undefined)).servers.find(item => item.serverId === id);
+  const status = async (target:string=id) => (await app.invoke('playit.status', undefined)).servers.find(item => item.serverId === target);
   const share = (enabled: boolean) => app.invoke('playit.share', {id, enabled});
   const stop = () => app.invoke('server.action', {id, action: 'stop'});
-  const ready = async () => {
+  const ready = async (target:string=id) => {
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
       await fixture.poll();
-      const current = await status();
-      const game = store.server(id);
+      const current = await status(target);
+      const game = store.server(target);
       assert(!['crashed', 'failed'].includes(game.status), 'Minecraft startup failed');
       assert(current?.state !== 'error', 'Sharing entered the error state');
       if (current?.state === 'ready') {
-        assert(game.status === 'running' && game.runtimeVerified && app.runtime.isRunning(id));
+        assert(game.status === 'running' && game.runtimeVerified && app.runtime.isRunning(target));
         assert(current.address === address);
         const relay = fixture.port;
         assert(relay && relay !== game.port, 'Ember must assign a dedicated relay port');
@@ -223,10 +225,12 @@ async function main() {
     assert(await portAvailable(port));
 
     const changed = await freePort(port + 1);
-    await app.invoke('server.update', {id, properties: {'server-port': String(changed)}});
+    const [slot] = (await app.invoke('playit.status',undefined)).slots;
+    assert(slot.state === 'available' && slot.address === address);
     await consent();
-    await app.invoke('server.action', {id, action: 'start'});
+    await app.invoke('server.launch', {id, port:changed,tunnel:slot.id});
     const third = await ready();
+    assert.equal(store.server(id).port,changed);
     assert(await portAvailable(port));
     assert.equal(fixture.allocations, 1, 'Re-enabling or restarting should reuse the existing address');
     await assertCutoff(third, stop);
@@ -236,6 +240,23 @@ async function main() {
     assert(await portAvailable(changed));
     assert.equal(app.runtime.logs(id).filter(line => line.text === 'Server process exited with code 0.').length, 2);
     assert((await fs.stat(await safePath(directory, 'world/level.dat'))).size > 0);
+    const copy=await app.invoke('server.action',{id,action:'duplicate'});
+    await assert.rejects(app.invoke('server.launch',{id:copy.id, port,tunnel:slot.id}), /EULA/);
+    await consent();
+    await app.invoke('server.action',{id:copy.id,action:'accept-eula'});
+    await assert.rejects(app.invoke('server.launch',{id:copy.id,port:changed,tunnel:slot.id}),/Another managed server/);
+    assert.equal(store.server(copy.id).port,copy.port);
+    await app.invoke('server.launch',{id:copy.id,port,tunnel:slot.id});
+    const fourth=await ready(copy.id);
+    assert.notEqual(third,fourth);
+    assert.equal((await status())?.address,undefined);
+    await assert.rejects(queryStatus(third,host,1500),'Old relay reopened for a different game');
+    await assert.rejects(app.invoke('server.launch',{id,port:changed,tunnel:slot.id}),/no longer available/);
+    assert.equal(app.runtime.isRunning(id),false);
+    await assertCutoff(fourth,()=>app.invoke('server.action',{id:copy.id,action:'stop'}));
+    assert.equal(fixture.allocations,1);
+    assert.equal(app.runtime.logs(copy.id).filter(line=>line.text==='Server process exited with code 0.').length,1);
+    assert.equal((await app.invoke('playit.status',undefined)).slots[0].state,'available');
   } finally { await app.shutdown(); }
   assert(!fixture.port);
   // Keep only the report from the temporary profile created by this run.
@@ -243,8 +264,8 @@ async function main() {
   await fs.rm(root, {recursive: true, maxRetries: 4});
   const report = {
     version: source.minecraftVersion, provider: 'simulated', daemon: 'simulated', publicTraffic: false,
-    relayStatusChecks: 3, activeSessionCutoffs: 3, idleAgentConnected: true, sameAddress: true, portChanged: true,
-    localGameAvailableWhilePrivate: true, cleanExits: 2, worldSaved: true,
+    relayStatusChecks: 4, activeSessionCutoffs: 4, idleAgentConnected: true, sameAddress: true, portChanged: true,
+    localGameAvailableWhilePrivate: true, cleanExits: 3, worldSaved: true, reusedBetweenGames: true, busyRejected:true,
   };
   await fs.writeFile(path.join(run, 'results.json'), JSON.stringify(report, null, 2) + '\n', {flag: 'wx'});
   console.log(JSON.stringify(report));

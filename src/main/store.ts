@@ -88,7 +88,17 @@ export class Store {
   }
   clearPlayit() {
     this.atomicUpdate(() => {
-      this.db.run("DELETE FROM records WHERE kind IN ('playit-share','playit-settings')");
+      this.db.run("DELETE FROM records WHERE kind IN ('playit-share','playit-slot','playit-settings')");
+    });
+  }
+  updatePlayitSlot(slotId: string, slot: object | undefined, preferences: {id:string;enabled:boolean}[]) {
+    this.atomicUpdate(() => {
+      if (slot) this.db.run("INSERT OR REPLACE INTO records(kind,id,value) VALUES ('playit-slot',?,?)", [slotId, JSON.stringify(slot)]);
+      else this.db.run("DELETE FROM records WHERE kind = 'playit-slot' AND id = ?", [slotId]);
+      for (const {id,enabled} of preferences) {
+        if (slot) this.db.run("INSERT OR REPLACE INTO records(kind,id,value) VALUES ('playit-share',?,?)", [id, JSON.stringify({enabled,slotId})]);
+        else this.db.run("DELETE FROM records WHERE kind = 'playit-share' AND id = ?", [id]);
+      }
     });
   }
   restoreServer(server: ServerRecord, mods: ModRecord[]) {

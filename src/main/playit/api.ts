@@ -130,6 +130,7 @@ type Endpoint =
   | '/claim/setup'
   | '/claim/exchange'
   | '/v1/agents/rundata'
+  | '/v1/tunnels/list'
   | '/v1/tunnels/create'
   | '/tunnels/delete'
   | '/agents/routing/get'
@@ -213,6 +214,15 @@ export class PlayitApi {
     const parsed = snapshot.safeParse(await this.post('/v1/agents/rundata', {}, signal, key));
     if (!parsed.success) throw invalid();
     return parsed.data;
+  }
+  // Some agent scopes only show their own tunnels. Never use an account-wide
+  // listing to select a tunnel or its destination, only to count other ports.
+  async accountPorts(key: string, signal: AbortSignal) {
+    const data = z.object({
+      tunnels: z.array(z.object({ id: uuid, port_count: z.number().int().positive() })).max(1024),
+    }).safeParse(await this.post('/v1/tunnels/list', {}, signal, key));
+    if (!data.success) throw invalid();
+    return data.data.tunnels;
   }
   async create(key: string, agentId: string, name: string, signal: AbortSignal) {
     const protocol = { type: 'tunnel-type', details: 'minecraft-java' };

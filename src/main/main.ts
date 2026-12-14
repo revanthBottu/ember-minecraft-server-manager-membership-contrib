@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -8,6 +9,7 @@ import {
   shell,
 } from "electron";
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { promises as fs, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Store } from "./store";
@@ -78,6 +80,17 @@ async function main() {
     : path.resolve("node_modules/sql.js/dist/sql-wasm.wasm");
   const store = await Store.open(root, wasm);
   const desktop: DesktopActions = {
+    async copyText(text) {
+      // Browser permissions stay disabled. Only verify our own write in this process.
+      for (const delay of [0, 40, 100]) {
+        if (delay) await pause(delay);
+        try {
+          await clipboard.writeText(text);
+          if ((await clipboard.readText()).replace(/\r\n/g, "\n") === text.replace(/\r\n/g, "\n")) return;
+        } catch { /* Windows may briefly lock the clipboard. */ }
+      }
+      throw new Error("Windows could not copy the text. Try again or select it and press Ctrl+C.");
+    },
     async pickFile(type) {
       const result = await dialog.showOpenDialog(window!, {
         title: type === "directory" ? "Choose a folder" : "Choose a file",

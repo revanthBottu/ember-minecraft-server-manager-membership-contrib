@@ -52,17 +52,18 @@ export class AgentSession {
     });
   }
   ready(id: string) {
-    return this.bindings.get(id)?.ready === true;
+    return [...this.bindings.values()].some((b) => b.route?.serverId === id && b.ready);
   }
   get online() {
     return this.registered;
   }
   drop(id: string) {
-    const b = this.bindings.get(id);
-    if (!b) return;
-    b.relay.block();
-    b.route = undefined;
-    b.ready = false;
+    for (const b of this.bindings.values()) {
+      if (b.route?.serverId !== id) continue;
+      b.relay.block();
+      b.route = undefined;
+      b.ready = false;
+    }
   }
   private activate(binding: Binding) {
     const { route, relay } = binding;
@@ -72,7 +73,10 @@ export class AgentSession {
   }
   async sync(routes: Route[], valid: (route: Route) => boolean) {
     const signal = this.abort.signal;
-    for (const id of this.bindings.keys()) if (!routes.some((route) => route.serverId === id)) this.drop(id);
+    for (const { route } of this.bindings.values()) {
+      if (route && !routes.some((r) => r.serverId === route.serverId && r.tunnel.id === route.tunnel.id))
+        this.drop(route.serverId);
+    }
     for (const route of routes) {
       signal.throwIfAborted();
       const id = route.serverId;
@@ -80,11 +84,14 @@ export class AgentSession {
         this.drop(id);
         continue;
       }
-      let binding = this.bindings.get(id);
+      // A daemon may still have an old destination cached during a handoff.
+      // Never unblock an old tunnel's relay for a different server or tunnel.
+      const bindingId = id + '/' + route.tunnel.id;
+      let binding = this.bindings.get(bindingId);
       if (!binding) {
         const relay = new GameRelay();
         binding = { relay, ready: false };
-        this.bindings.set(id, binding);
+        this.bindings.set(bindingId, binding);
         await relay.open(signal);
         signal.throwIfAborted();
       }
@@ -112,8 +119,9 @@ export class AgentSession {
           return;
         }
         this.active = new Map(running ? active?.map((t) => [t.id, t.destination]) : []);
-        for (const [id, binding] of this.bindings) {
-          if (!binding.route || !valid(binding.route)) this.drop(id);
+        for (const binding of this.bindings.values()) {
+          if (!binding.route) continue;
+          if (!valid(binding.route)) this.drop(binding.route.serverId);
           else this.activate(binding);
         }
         this.callbacks.changed();

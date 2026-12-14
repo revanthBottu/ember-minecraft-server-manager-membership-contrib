@@ -1,5 +1,14 @@
 ﻿# Test evidence
 
+## 0.3.0 reusable playit.gg tunnels on Windows x64, December 14, 2026
+
+- TypeScript, renderer build and Electron build passed. All **798 Vitest tests in 45 files** and **8 Playwright Electron tests** passed.
+- The 40 playit.gg manager cases include concurrent reservations, quota exhaustion, older profile migration, aborted launches, stale agent replies, switching games, and importing and removing existing tunnels. Local TCP probes confirmed the old relay stays closed after handoff.
+- The new Electron flow used a simulated linked account to select an address, reject a bad port, import a compatible tunnel and submit a launch. A separate test exercised the validated copy command and manual fallback with an in-memory clipboard.
+- `node --import tsx tests/live-playit.ts` started two isolated Vanilla 1.21.1 instances across three clean runs. The same address worked after a port change and on the other server. All four relay status checks and four open-connection cutoff checks passed. This used real Minecraft processes with a simulated provider and agent.
+- Live playit.gg reservation filled remaining free capacity and preserved existing addresses. The signed agent kept its existing game route. An external player joining a reassigned tunnel was not tested.
+- The Windows x64 build passed 53 packaged and 36 portable checks. An isolated setup test verified the agent download, browser handoff, reopening and cancellation. The NSIS install and uninstall flow remains untested.
+
 ## 0.2.1 playit.gg setup fix on Windows x64, December 14, 2026
 
 - The real signed playit.gg agent successfully registered using an existing browser-approved link. The packaged app displayed **Agent online** with no Minecraft servers started or shared. It remained online at a second check 65 seconds later.

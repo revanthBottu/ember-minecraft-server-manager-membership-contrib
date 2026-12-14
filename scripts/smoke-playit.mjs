@@ -52,7 +52,7 @@ try {
     Object.keys(pending)
       .filter((k) => pending[k] !== undefined)
       .sort(),
-    ['agent', 'autoShareNew', 'linked', 'servers', 'state'],
+    ['agent', 'autoShareNew', 'importable', 'linked', 'otherPorts', 'poolBusy', 'servers', 'slots', 'state'],
   );
   assert.equal(pending.state, 'claiming');
   assert.equal(pending.linked, false);

@@ -1,8 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
-import type { PlayitServerStatus, PlayitStatus, ServerRecord, InstallRequest } from '../../shared/types';
+import type {
+  PlayitServerStatus,
+  PlayitStatus,
+  PlayitTunnelSlot,
+  ServerRecord,
+  InstallRequest,
+} from '../../shared/types';
 import type { Store } from '../store';
-import { type AgentData, javaTunnel, joinAddress, PlayitApi, PlayitError } from './api';
+import { PlayitApi, PlayitError } from './api';
+import { TunnelPool, failure } from './pool';
 import { PlayitDaemon } from './daemon';
 import { AgentSession, type Daemon, type Route } from './session';
 
@@ -20,21 +27,8 @@ interface Host {
   running(id: string): boolean;
   publish(status: PlayitStatus): void;
 }
-interface Share {
-  enabled: boolean;
-  name: string;
-  agentId?: string;
-  tunnelId?: string;
-  address?: string;
-  requestedAt?: number;
-}
-const addressWait = 120_000;
 const blockedServer =
   'Public access requires online mode and a 127.0.0.1 bind. Update Server Settings and restart this server.';
-const failure = (error: unknown) =>
-  error instanceof PlayitError
-    ? error.message
-    : 'Ember could not prepare playit.gg. Check the connection and retry.';
 const installed = (s: ServerRecord) => !['installing', 'failed'].includes(s.status);
 
 export class PlayitManager {
@@ -44,10 +38,8 @@ export class PlayitManager {
   private session?: AgentSession;
   private ending = Promise.resolve();
   private eligibleLaunches = new Map<string, number>();
-  private errors = new Map<string, string>();
-  private needsRetry = new Set<string>();
+  private pool: TunnelPool;
   private lastProviderCheck = 0;
-  private releasing = new Set<string>();
   private error?: string;
   private timer?: NodeJS.Timeout;
   private work?: Promise<void>;
@@ -62,21 +54,17 @@ export class PlayitManager {
     options: PlayitOptions = {},
   ) {
     this.api = new PlayitApi(options.fetch);
+    this.pool = new TunnelPool(host.store, this.api);
     this.daemon = options.daemon ?? new PlayitDaemon(host.root);
   }
   initialize() {
+    this.pool.migrate();
     // Browser approval links an agent, independently of any Minecraft server.
     // Reconnect it on launch even if there are no public routes.
     this.queue();
   }
   private get store() {
     return this.host.store;
-  }
-  private share(id: string) {
-    return this.store.get<Share>('playit-share', id);
-  }
-  private save(id: string, record: Share) {
-    this.store.put('playit-share', id, record);
   }
   private auto() {
     return !!this.host.getKey() && this.store.get<boolean>('playit-settings', 'auto') === true;
@@ -90,33 +78,29 @@ export class PlayitManager {
       (server.kind === 'velocity' || server.eulaAccepted)
     );
   }
-  private describe(s: ServerRecord, linked: boolean): PlayitServerStatus {
-    const share = this.share(s.id);
-    if (!share?.enabled)
-      return {
-        serverId: s.id,
-        enabled: false,
-        state: 'private',
-        ...(linked && share?.tunnelId
-          ? { reserved: true, address: share.address ? joinAddress(share.address) : undefined }
-          : {}),
-      };
-    const base = {
-      serverId: s.id,
-      enabled: true,
-      address: linked && share.address ? joinAddress(share.address) : undefined,
-    };
+  private describe(s: ServerRecord, slots: PlayitTunnelSlot[], linked: boolean): PlayitServerStatus {
+    const share = this.pool.share(s.id);
+    const slot = slots.find((t) => t.id === share?.slotId);
+    const own = slot && (!slot.serverId || slot.serverId === s.id) ? slot : undefined;
+    const base = { serverId: s.id, slotId: slot?.id, enabled: !!share?.enabled, address: own?.address };
+    if (!share?.enabled) return { ...base, state: 'private', reserved: own?.address ? true : undefined };
     if (!linked || !installed(s)) return { ...base, state: 'waiting' };
     const error =
       (s.status === 'running' && !this.allowed(s) ? blockedServer : undefined) ??
-      this.errors.get(s.id) ??
-      this.error;
+      own?.error ??
+      this.error ??
+      this.pool.noSlot(s);
     if (error) return { ...base, state: 'error', error };
     if (!this.allowed(s)) return { ...base, state: 'waiting' };
-    return { ...base, state: this.session?.ready(s.id) && base.address ? 'ready' : 'connecting' };
+    return {
+      ...base,
+      state: this.session?.ready(s.id) && own?.serverId === s.id && base.address ? 'ready' : 'connecting',
+    };
   }
   status(): PlayitStatus {
-    const linked = !!this.host.getKey();
+    const linked = !!this.host.getKey(),
+      servers = this.store.servers();
+    const slots = linked ? this.pool.status(servers, !this.error) : [];
     return {
       state: this.setupJob
         ? this.setupJob.code
@@ -131,7 +115,12 @@ export class PlayitManager {
       agent: !linked || this.error ? 'offline' : this.session?.online ? 'online' : 'connecting',
       autoShareNew: this.auto(),
       error: this.error,
-      servers: this.store.servers().map((s) => this.describe(s, linked)),
+      slots,
+      importable: linked && !this.error ? this.pool.importable() : [],
+      poolBusy: this.pool.poolBusy,
+      poolError: this.pool.error,
+      otherPorts: this.pool.otherPorts,
+      servers: servers.map((s) => this.describe(s, slots, linked)),
     };
   }
   private notify() {
@@ -233,47 +222,58 @@ export class PlayitManager {
     )
       this.setShare(server.id, true);
   }
-  setShare(id: string, enabled: boolean) {
+  setShare(id: string, enabled: boolean, slotId?: string) {
     const server = this.store.server(id);
-    if (this.releasing.has(id))
-      throw new PlayitError('Wait for the previous playit.gg address to be released.');
-    const share = this.share(id);
-    if (!enabled) this.drop(id);
-    if (share || enabled)
-      this.save(id, { ...(share ?? { name: 'Ember-' + randomBytes(10).toString('hex') }), enabled });
-    this.errors.delete(id);
-    this.needsRetry.delete(id);
+    const previous = this.pool.tunnel(id);
+    if (slotId && (!this.host.getKey() || this.error))
+      throw new PlayitError('Reconnect playit.gg and try again.');
+    this.pool.setShare(server, enabled, slotId);
+    if (!enabled || this.pool.tunnel(id)?.id !== previous?.id) this.drop(id);
     if (enabled && installed(server)) this.queue();
     this.notify();
   }
+  beginLaunch(id: string, choice: string) {
+    if (choice !== 'private' && (!this.host.getKey() || this.error))
+      throw new PlayitError('Reconnect playit.gg or choose Private.');
+    const pool = this.pool;
+    const rollback = pool.beginLaunch(id, choice);
+    this.notify();
+    return () => {
+      if (this.pool !== pool) return;
+      rollback();
+      this.eligibleLaunches.delete(id);
+      this.notify();
+    };
+  }
+  reserve() {
+    if (!this.host.getKey()) throw new PlayitError('Set up playit.gg first.');
+    this.pool.reserve();
+    this.queue();
+    this.notify();
+  }
+  importSlot(id: string) {
+    if (!this.host.getKey() || this.error) throw new PlayitError('Reconnect playit.gg and try again.');
+    this.pool.importSlot(id);
+    this.notify();
+    this.queue();
+  }
   async release(id: string) {
     this.store.server(id);
-    const key = this.host.getKey(),
-      share = this.share(id);
-    if (!key || !share?.tunnelId || share.enabled || this.releasing.has(id))
+    const share = this.pool.share(id);
+    if (!share?.slotId || share.enabled)
       throw new PlayitError('Turn off sharing before releasing a reserved address.');
-    const { signal } = this.controller;
-    this.releasing.add(id);
+    await this.releaseSlot(share.slotId);
+  }
+  async releaseSlot(slotId: string) {
+    const key = this.host.getKey();
+    if (!key) throw new PlayitError('Set up playit.gg first.');
     try {
-      const data = await this.api.data(key, signal);
-      signal.throwIfAborted();
-      const current = this.share(id);
-      const remote = [...data.tunnels, ...data.pending].find((t) => t.id === share.tunnelId);
-      if (
-        data.agent_id !== share.agentId ||
-        current?.tunnelId !== share.tunnelId ||
-        current.enabled ||
-        (remote && (!javaTunnel(remote) || remote.name !== share.name))
-      )
-        throw new PlayitError('This tunnel has changed. Check the account on playit.gg.');
-      // A locally recorded ID comes only from the agent's own creation response
-      // or a matching random label. No renderer-controlled provider IDs.
-      await this.api.release(key, share.tunnelId, signal);
-      signal.throwIfAborted();
-      if (this.share(id)?.name === share.name) this.store.remove('playit-share', id);
+      const task = this.pool.release(slotId, key, this.controller.signal);
       this.notify();
+      await task;
     } finally {
-      this.releasing.delete(id);
+      this.notify();
+      this.queue();
     }
   }
   // Capture authentication from the configuration read at launch, even if
@@ -291,7 +291,8 @@ export class PlayitManager {
   changed(server: ServerRecord) {
     if (this.closed) return;
     if (!['starting', 'running'].includes(server.status)) this.eligibleLaunches.delete(server.id);
-    const share = this.share(server.id);
+    this.pool.changed(server);
+    const share = this.pool.share(server.id);
     if (!share?.enabled) return;
     if (!this.allowed(server)) this.drop(server.id);
     if (installed(server)) this.queue();
@@ -300,8 +301,7 @@ export class PlayitManager {
   removed(id: string) {
     this.drop(id);
     this.eligibleLaunches.delete(id);
-    this.errors.delete(id);
-    this.needsRetry.delete(id);
+    this.pool.removed(id);
     this.notify();
   }
   private drop(id: string) {
@@ -316,11 +316,11 @@ export class PlayitManager {
   private valid = (route: Route) => {
     if (this.closed) return false;
     const server = this.store.get<ServerRecord>('server', route.serverId),
-      share = this.share(route.serverId);
+      share = this.pool.share(route.serverId);
     return !!(
       server &&
       share?.enabled &&
-      share.tunnelId === route.tunnel.id &&
+      this.pool.tunnel(route.serverId)?.id === route.tunnel.id &&
       this.allowed(server) &&
       server.port === route.gamePort
     );
@@ -336,8 +336,7 @@ export class PlayitManager {
   retry() {
     if (!this.host.getKey()) return this.setup();
     this.error = undefined;
-    this.errors.clear();
-    this.needsRetry.clear();
+    this.pool.retry();
     this.queue();
     this.notify();
   }
@@ -354,6 +353,7 @@ export class PlayitManager {
       .then(() => this.sync(signal))
       .catch((error) => {
         if (signal.aborted) return;
+        this.pool.cancelFill();
         this.error = failure(error);
         this.closeSession();
         if (!(error instanceof PlayitError) || error.kind === 'temporary') this.later(30_000);
@@ -372,7 +372,8 @@ export class PlayitManager {
     signal.throwIfAborted();
     const key = this.host.getKey();
     if (!key) return;
-    const servers = this.store.servers().filter((s) => installed(s) && this.share(s.id)?.enabled);
+    const pool = this.pool,
+      version = pool.version;
     const data = await this.api.data(key, signal).catch((error) => {
       // Brief API outages should not kick players from a healthy tunnel.
       // Local stop and account revocation never use this grace period.
@@ -388,29 +389,36 @@ export class PlayitManager {
       throw error;
     });
     signal.throwIfAborted();
-    if (!data) return;
+    if (!data) {
+      pool.cancelFill();
+      return;
+    }
+    if (version !== pool.version) {
+      this.dirty = true;
+      return;
+    }
     this.lastProviderCheck = Date.now();
     this.error = undefined;
-    const routes: Route[] = [];
-    for (const server of servers) {
+    pool.inspect(data);
+    const servers = () => this.store.servers().filter((s) => installed(s) && pool.share(s.id)?.enabled);
+    // Revoke stale mappings before doing slower allocation work.
+    for (const s of servers()) if (!pool.tunnel(s.id)) this.drop(s.id);
+    if (pool.needsQuotaCheck || servers().some((s) => !pool.share(s.id)?.slotId)) {
+      await pool.checkQuota(data, key, signal);
       signal.throwIfAborted();
-      const share = this.share(server.id);
-      if (!share?.enabled || this.needsRetry.has(server.id)) continue;
-      this.errors.delete(server.id);
-      try {
-        const tunnel = await this.resolve(server.id, share, data, key, signal);
-        if (tunnel && this.allowed(server))
-          routes.push({ serverId: server.id, gamePort: server.port, tunnel });
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!this.share(server.id)?.enabled) continue;
-        this.drop(server.id);
-        this.errors.set(server.id, failure(error));
-        if (error instanceof PlayitError && error.kind === 'temporary') this.later(30_000);
-        else this.needsRetry.add(server.id);
+      if (version !== pool.version) {
+        this.dirty = true;
+        return;
       }
     }
-    signal.throwIfAborted();
+    const routes: Route[] = [];
+    for (const server of servers().sort(
+      (a, b) => Number(this.host.running(b.id)) - Number(this.host.running(a.id)),
+    )) {
+      pool.assign(server);
+      const tunnel = pool.tunnel(server.id);
+      if (tunnel && this.allowed(server)) routes.push({ serverId: server.id, gamePort: server.port, tunnel });
+    }
     const current = routes.filter(this.valid);
     if (this.session?.agentId !== data.agent_id) this.closeSession();
     await this.ending;
@@ -435,75 +443,9 @@ export class PlayitManager {
       if (this.session !== session) return;
       throw error;
     }
+    signal.throwIfAborted();
+    if (await pool.provision(data, key, signal, () => this.notify())) this.later(2500);
     this.later(current.length ? 15_000 : 30_000);
-  }
-  private async resolve(id: string, share: Share, data: AgentData, key: string, signal: AbortSignal) {
-    const fail = (text: string) => new PlayitError(text, 'rejected');
-    if (share.agentId && share.agentId !== data.agent_id)
-      throw fail('This address belongs to another playit.gg agent. Disconnect and set up again.');
-    const matches = [...data.tunnels, ...data.pending].filter((t) =>
-      share.tunnelId ? t.id === share.tunnelId : t.name === share.name,
-    );
-    if (matches.length > 1) throw fail('Several tunnels match this server. Review them on playit.gg.');
-    const found = matches[0];
-    if (found) {
-      if (!javaTunnel(found)) throw fail('The playit.gg tunnel must be a single Minecraft Java TCP tunnel.');
-      const tunnel = data.tunnels.find((t) => t.id === found.id);
-      if (tunnel?.disabled_reason != null)
-        throw fail('This playit.gg tunnel is disabled. Check your account, then retry.');
-      const address = tunnel && joinAddress(tunnel.display_address);
-      if (tunnel && !address)
-        throw fail('playit.gg did not supply a usable Minecraft address. Check the tunnel and retry.');
-      const updated = {
-        ...share,
-        agentId: data.agent_id,
-        tunnelId: found.id,
-        address,
-        requestedAt: tunnel ? undefined : (share.requestedAt ?? Date.now()),
-      };
-      if (
-        share.address !== address ||
-        share.tunnelId !== found.id ||
-        share.requestedAt !== updated.requestedAt
-      )
-        this.save(id, updated);
-      if (!tunnel) {
-        if (Date.now() - updated.requestedAt! > addressWait)
-          throw fail('playit.gg is still allocating an address. Check your account and retry.');
-        this.later(3000);
-      }
-      return tunnel;
-    }
-    if (share.requestedAt && Date.now() - share.requestedAt < addressWait) {
-      this.later(3000);
-      return;
-    }
-    if (share.tunnelId) {
-      if (share.address) this.save(id, { ...share, address: undefined });
-      throw fail('The reserved tunnel is missing on playit.gg. Review the account and retry.');
-    }
-    // Persist the random, non-identifying label before POST. A lost response
-    // can then be reconciled by name instead of consuming another allocation.
-    const pending = { ...share, agentId: data.agent_id, requestedAt: Date.now() };
-    this.save(id, pending);
-    try {
-      const tunnelId = await this.api.create(key, data.agent_id, share.name, signal);
-      signal.throwIfAborted();
-      const latest = this.share(id);
-      if (latest?.name === share.name) this.save(id, { ...latest, tunnelId });
-      this.later(2500);
-    } catch (error) {
-      signal.throwIfAborted();
-      const latest = this.share(id);
-      if (
-        latest?.name === share.name &&
-        error instanceof PlayitError &&
-        ['validation', 'account', 'rejected'].includes(error.kind)
-      )
-        this.save(id, { ...latest, requestedAt: undefined });
-      throw error;
-    }
-    return undefined;
   }
   private halt() {
     this.cancel();
@@ -516,8 +458,7 @@ export class PlayitManager {
     this.halt();
     this.controller = new AbortController();
     this.store.clearPlayit();
-    this.errors.clear();
-    this.needsRetry.clear();
+    this.pool = new TunnelPool(this.store, this.api);
     this.error = undefined;
     try {
       this.host.saveKey(undefined);

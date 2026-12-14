@@ -12,7 +12,7 @@ Ember has working desktop, installation and management workflows with real runti
 
 ## Provider and pack limits
 
-- playit.gg needs one browser approval, an available agent slot and sufficient tunnel allocations. Account verification, network reachability and availability depend on the provider. The supported tunnel is Minecraft Java TCP. Extra mod ports, voice chat and Bedrock UDP need their own network configuration.
+- playit.gg needs one browser approval, an available agent slot and sufficient tunnel allocations. Ember targets four free ports. Other allocations can reduce available capacity. If playit.gg restricts visibility across agents, the provider may reject a reservation. The public port is provider-assigned. Extra mod ports, voice chat and Bedrock UDP need their own network configuration.
 - **Tunnel ready** means the verified local agent has loaded the game’s route. A remote player join with a linked account has not been tested. An existing playit installation is independent of Ember and can still expose any ports you previously configured there.
 
 | Pack or restriction | Current result |

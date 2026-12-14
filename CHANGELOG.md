@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - 2026-12-14
+
+- Choose a specific available playit.gg address, automatic selection or private play at startup. Edit the local game port in the same dialog.
+- Reserve up to four free ports across the account. See which server is using each tunnel. Stop or unshare a game to reuse its address, including after deleting the server.
+- Keep existing Ember addresses during upgrades. Add compatible tunnels from the same agent with **Use in Ember** and remove those imported addresses locally.
+- Copy Minecraft addresses from server cards, Overview, tunnel lists and connection settings. Ember verifies each clipboard write and offers manual copying when Windows cannot complete it.
+
 ## 0.2.1 - 2026-12-14
 
 - Fixed playit.gg setup getting stuck on **Agent is offline**. Ember connects the agent immediately after browser approval and on subsequent launches, even without a running game.

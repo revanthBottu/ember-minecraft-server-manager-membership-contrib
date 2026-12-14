@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { randomUUID, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
+import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import type { PlayitStatus, ServerRecord } from '../src/shared/types';
 import { PlayitManager } from '../src/main/playit/manager';
@@ -27,6 +29,8 @@ class Fixture {
   events: PlayitStatus[] = [];
   opens: string[] = [];
   tunnels: RecordData[] = [];
+  pending: Pick<RecordData, 'id' | 'name' | 'tunnel_type' | 'port_type' | 'port_count'>[] = [];
+  otherAgents: Pick<RecordData, 'id' | 'port_count'>[] = [];
   state = 'UserAccepted';
   installs = 0;
   starts = 0;
@@ -39,6 +43,7 @@ class Fixture {
   browserFailure = false;
   installFailure = false;
   held?: Promise<void>;
+  holdDelete?: Promise<void>;
   connection?: { base: string; token: string; listener: Parameters<Daemon['start']>[2] };
   provider: typeof fetch = async (url, opts) => {
     const req = new Request(url, opts);
@@ -58,8 +63,10 @@ class Fixture {
         agent_id: this.agent,
         permissions: { is_self_managed: this.linked, account_status: 'verified', has_premium: false },
         tunnels: this.tunnels,
-        pending: [],
+        pending: this.pending,
       });
+    if (endpoint === '/v1/tunnels/list')
+      return ok({ tunnels: [...this.tunnels, ...this.pending, ...this.otherAgents] });
     if (endpoint === '/v1/tunnels/create') {
       if (this.createError) return Response.json({ status: 'fail', data: this.createError });
       const id = randomUUID();
@@ -77,6 +84,7 @@ class Fixture {
       return ok({ id });
     }
     if (endpoint === '/tunnels/delete') {
+      await this.holdDelete;
       const index = this.tunnels.findIndex((t) => t.id === input.tunnel_id);
       if (index < 0) return Response.json({ status: 'fail', data: 'TunnelNotFound' });
       this.tunnels.splice(index, 1);
@@ -605,5 +613,433 @@ describe('per-server sharing and cleanup', () => {
     store.restoreServer(s, []);
     expect(view(s).enabled).toBe(false);
     expect(f.starts).toBe(0);
+  });
+});
+
+describe('reusable playit.gg tunnels', () => {
+  const creates = () => f.requests.filter((p) => p === '/v1/tunnels/create').length;
+  async function reserve(count = 4) {
+    manager.reserve();
+    await wait(() => expect(creates()).toBe(count));
+    // Pull the allocation results now instead of waiting on the poll timer.
+    manager.retry();
+    await wait(() => {
+      const { slots, poolBusy } = manager.status();
+      expect(poolBusy).toBe(false);
+      expect(slots.filter((s) => s.state === 'available')).toHaveLength(count);
+    });
+    return manager.status().slots;
+  }
+
+  it('coalesces concurrent reservations, reopens the same four slots and forgets them on unlink', async () => {
+    manager.reserve();
+    const slots = await reserve();
+    expect(slots.map((s) => s.number)).toEqual([1, 2, 3, 4]);
+    expect(new Set(slots.map((s) => s.id)).size).toBe(4);
+    expect(slots.map((s) => s.address).sort()).toEqual(f.tunnels.map((t) => t.display_address).sort());
+    expect(await f.routes(0)).toEqual([]);
+    await manager.shutdown();
+    manager = open();
+    manager.initialize();
+    await wait(() => expect(manager.status().slots).toEqual(slots));
+    await f.routes(0);
+    expect(creates()).toBe(4);
+    const events = JSON.stringify(f.events);
+    for (const value of [f.agent, f.exchange, ...f.tunnels.flatMap((t) => [t.id, t.name])])
+      expect(events.includes(value)).toBe(false);
+    await manager.disconnect();
+    expect(manager.status().slots).toEqual([]);
+    expect(store.all('playit-slot')).toEqual([]);
+    expect(f.tunnels).toHaveLength(4);
+  });
+
+  it('counts unrelated multi-port and pending allocations without importing or deleting them', async () => {
+    const external = {
+      id: randomUUID(),
+      name: 'Unrelated',
+      internal_id: 90,
+      port_type: 'tcp',
+      port_count: 2,
+      display_address: 'external.example.org',
+      tunnel_type: 'tcp',
+      disabled_reason: null,
+    };
+    f.tunnels.push(external);
+    f.pending.push({
+      id: randomUUID(),
+      name: 'Pending',
+      tunnel_type: 'minecraft-java',
+      port_type: 'tcp',
+      port_count: 1,
+    });
+    const [slot] = await reserve(1);
+    expect(manager.status().otherPorts).toBe(3);
+    expect(manager.status().slots).toHaveLength(1);
+    expect(slot.address).not.toBe(external.display_address);
+    await expect(manager.releaseSlot(external.id)).rejects.toThrow();
+    expect(() => manager.beginLaunch(server().id, external.id)).toThrow();
+    await manager.releaseSlot(slot.id);
+    expect(f.tunnels).toEqual([external]);
+    expect(f.pending).toHaveLength(1);
+  });
+
+  it('counts ports assigned to other agents without offering those tunnels to a game', async () => {
+    const foreign = { id: randomUUID(), port_count: 3 };
+    f.otherAgents.push(foreign);
+    const [slot] = await reserve(1);
+    expect(manager.status().otherPorts).toBe(3);
+    expect(manager.status().slots).toHaveLength(1);
+    expect(slot.address).toBe(f.tunnels[0].display_address);
+    expect(JSON.stringify(f.events).includes(foreign.id)).toBe(false);
+    await expect(manager.releaseSlot(foreign.id)).rejects.toThrow();
+    expect(f.requests).not.toContain('/tunnels/delete');
+    expect(creates()).toBe(1);
+  });
+
+  it('requires opt-in to reuse a manual Java tunnel on the same agent and never deletes it remotely', async () => {
+    const manual = {
+      id: randomUUID(),
+      name: 'Manual',
+      port_count: 1,
+      port_type: 'tcp',
+      tunnel_type: 'minecraft-java',
+      display_address: 'example.test:30001',
+      internal_id: 46,
+      disabled_reason: null,
+    };
+    f.tunnels.push(manual, { ...manual, id: randomUUID(), name: 'Private', disabled_reason: 'disabled' });
+    manager.initialize();
+    await f.routes(0);
+    expect(manager.status().slots).toEqual([]);
+    const [candidate] = manager.status().importable;
+    expect(manager.status().importable).toHaveLength(1);
+    expect(candidate.address).toBe(manual.display_address);
+    expect(JSON.stringify(f.events)).not.toContain(manual.id);
+    expect(() => manager.importSlot(manual.id)).toThrow();
+    expect(() => manager.beginLaunch(server().id, candidate.id)).toThrow();
+    manager.importSlot(candidate.id);
+    expect(() => manager.importSlot(candidate.id)).toThrow();
+    await wait(() => expect(manager.status().slots[0]).toMatchObject({ state: 'available', imported: true }));
+    const [slot] = manager.status().slots,
+      game = server();
+    manager.beginLaunch(game.id, slot.id);
+    run(game);
+    expect((await f.routes(1))[0].id).toBe(manual.id);
+    await expect(manager.releaseSlot(slot.id)).rejects.toThrow();
+    change(game, 'stopped');
+    await manager.releaseSlot(slot.id);
+    await wait(() => expect(manager.status().importable).toHaveLength(1));
+    expect(manager.status().slots).toHaveLength(0);
+    expect(f.requests).not.toContain('/tunnels/delete');
+    expect(creates()).toBe(0);
+    expect(view(game).enabled).toBe(false);
+  });
+
+  it('rejects an old import selection after a provider address change', async () => {
+    const manual = {
+      id: randomUUID(),
+      name: 'Manual',
+      port_count: 1,
+      port_type: 'tcp',
+      tunnel_type: 'minecraft-java',
+      display_address: 'example.test:30001',
+      internal_id: 46,
+      disabled_reason: null,
+    };
+    f.tunnels.push(manual);
+    manager.initialize();
+    await f.routes(0);
+    const [candidate] = manager.status().importable;
+    manual.display_address = 'different.example.test';
+    manager.retry();
+    await wait(() => expect(manager.status().importable[0].address).toBe(manual.display_address));
+    expect(() => manager.importSlot(candidate.id)).toThrow();
+    expect(manager.status().slots).toEqual([]);
+  });
+
+  it('stops reserving on a provider quota error without dropping an existing game', async () => {
+    const a = server();
+    run(a);
+    manager.setShare(a.id, true);
+    await wait(() => expect(f.tunnels).toHaveLength(1));
+    manager.retry();
+    const active = await f.routes(1);
+    f.connection!.listener(true, undefined, active);
+    const { address } = view(a);
+    f.createError = 'RequiresPlayitPremium';
+    manager.reserve();
+    await wait(() => expect(manager.status().poolError).toMatch(/limits/));
+    expect(manager.status()).toMatchObject({ poolBusy: false, agent: 'online' });
+    expect(view(a)).toMatchObject({ state: 'ready', address });
+    expect(await f.poll()).toEqual(active);
+    expect(creates()).toBe(2);
+    expect(f.tunnels).toHaveLength(1);
+  });
+
+  it('leases a slot before startup, rejects a competing launch and rolls back a failed start', async () => {
+    const [slot] = await reserve();
+    const a = server(),
+      b = server(25566);
+    const rollback = manager.beginLaunch(a.id, slot.id);
+    expect(manager.status().slots[0]).toMatchObject({ state: 'in-use', serverId: a.id });
+    expect(() => manager.beginLaunch(b.id, slot.id)).toThrow();
+    expect(view(b).enabled).toBe(false);
+    await expect(manager.releaseSlot(slot.id)).rejects.toThrow();
+    expect(f.requests).not.toContain('/tunnels/delete');
+    rollback();
+    expect(view(a).enabled).toBe(false);
+    expect(manager.status().slots[0].state).toBe('available');
+    manager.beginLaunch(b.id, slot.id);
+    // A launch with a new port persists it while the JVM is still stopped.
+    b.port = 31455;
+    change(b, 'stopped');
+    expect(() => manager.beginLaunch(a.id, slot.id)).toThrow();
+    change(b, 'starting');
+    expect(await f.routes(0)).toEqual([]);
+    run(b);
+    await f.routes(1);
+    expect(manager.status().slots[0]).toMatchObject({ state: 'in-use', serverId: b.id, port: b.port });
+    await expect(manager.releaseSlot(slot.id)).rejects.toThrow();
+    expect(creates()).toBe(4);
+  });
+
+  it('reuses a stopped game’s address on a different port only after the new relay is confirmed', async () => {
+    // Keep both local destinations listening. A stale route must reach neither one.
+    async function game(label: string) {
+      const listener = createServer((socket) => socket.on('error', () => {}).end(label));
+      listener.listen(0, '127.0.0.1');
+      await once(listener, 'listening');
+      onTestFinished(() => {
+        listener.close();
+      });
+      return server((listener.address() as { port: number }).port);
+    }
+    async function probe(destination: string) {
+      const port = Number(destination.split(':')[1]);
+      const socket = createConnection({ host: '127.0.0.1', port });
+      let reply = '';
+      socket.on('data', (data) => {
+        reply += data.toString();
+      });
+      try {
+        await once(socket, 'close', { signal: AbortSignal.timeout(2500) });
+      } catch (error) {
+        // Windows may report a reset when a blocked relay closes the socket.
+        if ((error as NodeJS.ErrnoException).code !== 'ECONNRESET') throw error;
+      } finally {
+        socket.destroy();
+      }
+      return reply;
+    }
+    const [slot] = await reserve();
+    const a = await game('first'),
+      b = await game('second');
+    manager.beginLaunch(a.id, slot.id);
+    run(a);
+    const old = await f.routes(1);
+    const report = f.connection!.listener;
+    report(true, undefined, old);
+    expect(view(a)).toMatchObject({ state: 'ready', address: slot.address });
+    expect(await probe(old[0].destination)).toBe('first');
+    change(a, 'stopping');
+    expect(await f.poll()).toEqual([]);
+    change(a, 'stopped');
+    expect(manager.status().slots[0].state).toBe('available');
+    manager.beginLaunch(b.id, slot.id);
+    run(b);
+    const current = await f.routes(1);
+    expect(current[0].id).toBe(old[0].id);
+    expect(current[0].destination).not.toBe(old[0].destination);
+    report(true, undefined, old);
+    expect(view(b).state).toBe('connecting');
+    expect(view(a).address).toBeUndefined();
+    expect(await probe(current[0].destination)).toBe('');
+    report(true, undefined, current);
+    expect(view(b)).toMatchObject({ slotId: slot.id, state: 'ready', address: slot.address });
+    expect(await probe(old[0].destination)).toBe('');
+    expect(await probe(current[0].destination)).toBe('second');
+    expect(manager.status().slots[0]).toMatchObject({ port: b.port, serverId: b.id });
+    expect(creates()).toBe(4);
+    expect(f.starts).toBe(1);
+  });
+
+  it('prefers the previous address for Automatic, skips busy slots and honors Private on the next start', async () => {
+    const slots = await reserve();
+    const preferred = slots[2],
+      a = server(),
+      b = server(25566);
+    manager.beginLaunch(a.id, preferred.id);
+    run(a);
+    await f.routes(1);
+    change(a, 'stopped');
+    manager.beginLaunch(a.id, 'auto');
+    run(a);
+    await f.routes(1);
+    expect(view(a).slotId).toBe(preferred.id);
+    change(a, 'stopped');
+    manager.beginLaunch(b.id, preferred.id);
+    run(b);
+    manager.beginLaunch(a.id, 'auto');
+    run(a);
+    const active = await f.routes(2);
+    f.connection!.listener(true, undefined, active);
+    expect(view(a).state).toBe('ready');
+    expect(view(b).state).toBe('ready');
+    expect(view(a).address).not.toBe(preferred.address);
+    expect(view(b).address).toBe(preferred.address);
+    change(a, 'stopped');
+    manager.beginLaunch(a.id, 'private');
+    run(a);
+    f.connection!.listener(true, undefined, active);
+    expect(view(a)).toMatchObject({ enabled: false, state: 'private' });
+    expect(view(b).state).toBe('ready');
+    expect(await f.poll()).toHaveLength(1);
+    expect(creates()).toBe(4);
+  });
+
+  it('handles all four slots in use without exceeding the limit and permits another private launch', async () => {
+    const slots = await reserve();
+    for (const slot of slots) {
+      const s = server(26000 + slot.number);
+      manager.beginLaunch(s.id, slot.id);
+      run(s);
+    }
+    const active = await f.routes(4);
+    expect(new Set(active.map((route) => route.id)).size).toBe(4);
+    const fifth = server(26005);
+    expect(() => manager.beginLaunch(fifth.id, 'auto')).toThrow();
+    manager.beginLaunch(fifth.id, 'private');
+    run(fifth);
+    expect(view(fifth).enabled).toBe(false);
+    expect(await f.poll()).toHaveLength(4);
+    expect(creates()).toBe(4);
+  });
+
+  it.each(['pending', 'unallocated'])(
+    'allows only one Automatic launch on the last %s port',
+    async (state) => {
+      f.pending.push({
+        id: randomUUID(),
+        name: 'External',
+        port_type: 'tcp',
+        tunnel_type: 'tcp',
+        port_count: 3,
+      });
+      if (state === 'pending') {
+        f.pending.push({
+          id: randomUUID(),
+          name: 'Ember-' + randomBytes(10).toString('hex'),
+          port_type: 'tcp',
+          tunnel_type: 'minecraft-java',
+          port_count: 1,
+        });
+      }
+      manager.initialize();
+      await f.routes(0);
+      expect(manager.status().otherPorts).toBe(3);
+      const a = server(),
+        b = server(25566);
+      const rollback = manager.beginLaunch(a.id, 'auto');
+      expect(() => manager.beginLaunch(b.id, 'auto')).toThrow();
+      expect(view(b).enabled).toBe(false);
+      rollback();
+      const cancel = manager.beginLaunch(b.id, 'auto');
+      cancel();
+      expect(creates()).toBe(0);
+    },
+  );
+
+  it('rejects a busy live selection without disrupting either route and switches to an idle slot safely', async () => {
+    const [first, second, spare] = await reserve();
+    const a = server(),
+      b = server(25567);
+    run(a);
+    run(b);
+    manager.setShare(a.id, true, first.id);
+    manager.setShare(b.id, true, second.id);
+    const active = await f.routes(2);
+    const report = f.connection!.listener;
+    report(true, undefined, active);
+    expect(() => manager.setShare(a.id, true, second.id)).toThrow();
+    expect(await f.poll()).toEqual(active);
+    expect(view(a)).toMatchObject({ state: 'ready', address: first.address });
+    expect(view(b)).toMatchObject({ state: 'ready', address: second.address });
+    manager.setShare(a.id, true, spare.id);
+    const current = await f.routes(2);
+    report(true, undefined, active);
+    expect(view(a).state).toBe('connecting');
+    expect(view(b).state).toBe('ready');
+    report(true, undefined, current);
+    expect(view(a)).toMatchObject({ state: 'ready', address: spare.address });
+    expect(manager.status().slots[0].state).toBe('available');
+    expect(f.starts).toBe(1);
+  });
+
+  it('blocks launch during provider deletion and clears a released preference without refilling', async () => {
+    const [slot] = await reserve();
+    const a = server(),
+      b = server(25566);
+    manager.beginLaunch(a.id, slot.id);
+    run(a);
+    await f.routes(1);
+    change(a, 'stopped');
+    let complete!: () => void;
+    f.holdDelete = new Promise((resolve) => {
+      complete = resolve;
+    });
+    const release = manager.releaseSlot(slot.id);
+    try {
+      await wait(() => expect(f.requests).toContain('/tunnels/delete'));
+      expect(() => manager.beginLaunch(b.id, slot.id)).toThrow();
+      await expect(manager.releaseSlot(slot.id)).rejects.toThrow();
+    } finally {
+      complete();
+      await release;
+    }
+    expect(view(a).slotId).toBeUndefined();
+    expect(() => manager.beginLaunch(b.id, slot.id)).toThrow();
+    manager.retry();
+    await f.routes(0);
+    expect(manager.status().slots.map((s) => s.id)).not.toContain(slot.id);
+    expect(creates()).toBe(4);
+    expect(f.tunnels).toHaveLength(3);
+  });
+
+  it('migrates 0.2 sharing into a stable slot that survives a server archive and restore', async () => {
+    const a = server(),
+      b = server(25665);
+    const tunnel = {
+      id: randomUUID(),
+      name: 'Ember-' + randomBytes(10).toString('hex'),
+      internal_id: 170,
+      port_type: 'tcp',
+      port_count: 1,
+      display_address: 'old.example.org:27333',
+      tunnel_type: 'minecraft-java',
+      disabled_reason: null,
+    };
+    f.tunnels.push(tunnel);
+    store.put('playit-share', a.id, {
+      enabled: true,
+      name: tunnel.name,
+      agentId: f.agent,
+      tunnelId: tunnel.id,
+      address: tunnel.display_address,
+    });
+    manager.initialize();
+    await f.routes(0);
+    const [slot] = manager.status().slots;
+    expect(slot).toMatchObject({ state: 'available', address: tunnel.display_address });
+    expect(view(a)).toMatchObject({ enabled: true, slotId: slot.id, address: tunnel.display_address });
+    store.archiveServer(a);
+    manager.removed(a.id);
+    store.restoreServer(a, []);
+    expect(view(a).enabled).toBe(false);
+    expect(manager.status().slots).toEqual([slot]);
+    manager.beginLaunch(b.id, 'auto');
+    run(b);
+    expect((await f.routes(1))[0].id).toBe(tunnel.id);
+    expect(creates()).toBe(0);
+    expect(f.requests).not.toContain('/tunnels/delete');
   });
 });

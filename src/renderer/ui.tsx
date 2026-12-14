@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { AlertCircle, Check, ChevronRight, Flame, LoaderCircle, X } from 'lucide-react';
+import { AlertCircle, Check, Copy, ChevronRight, Flame, LoaderCircle, X } from 'lucide-react';
 import type { CatalogProject, ServerRecord } from '../shared/types';
 
 export const invoke = <K extends import('../shared/types').CommandName>(method: K, input: import('../shared/types').Commands[K]['input']) => window.ember.invoke(method, input);
@@ -43,7 +43,41 @@ export function Progress({ value }: { value: number }) { return <div className="
 export function SectionTitle({ title, caption, children }: { title: string; caption?: string; children?: React.ReactNode }) { return <div className="section-title"><div><h2>{title}</h2>{caption && <p>{caption}</p>}</div>{children}</div>; }
 export function PageTitle({ eyebrow, title, description, children }: { eyebrow?: string; title: string; description: string; children?: React.ReactNode }) { return <header className="page-title"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{description}</p></div><div className="page-actions">{children}</div></header>; }
 export function SkeletonGrid({ count = 6 }: { count?: number }) { return <div className="project-grid" aria-label="Loading projects">{Array.from({ length: count }, (_, i) => <div className="skeleton-card" key={i}><div className="skeleton skeleton-art" /><div className="skeleton skeleton-line" /><div className="skeleton skeleton-line short" /></div>)}</div>; }
-export function CopyButton({ value, children }: { value: string; children?: React.ReactNode }) { const [copied, setCopied] = useState(false); return <Button onClick={() => void navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); })} icon={copied ? <Check size={15} /> : undefined}>{copied ? 'Copied' : children || value}</Button>; }
+export function CopyButton({ value, label, caption = label }: { value: string; label: string; caption?: string }) {
+  const [copied, setCopied] = useState('');
+  const [manual, setManual] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(''), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copy() {
+    setBusy(true);
+    setCopied('');
+    try {
+      await invoke('app.copy', { text: value, kind: 'address' });
+      setCopied(value);
+    } catch {
+      setManual(value);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const success = !!value && copied === value;
+  return <>
+    <Button type="button" busy={busy} disabled={!value} aria-label={label} aria-live="polite" title={value} onClick={() => void copy()}
+      icon={success ? <Check size={15} /> : <Copy size={15} />}>
+      {success ? 'Copied' : caption}
+    </Button>
+    {manual && <Modal open title="Copy address manually" subtitle="Ember couldn’t write to the clipboard. Select the address and press Ctrl+C." onClose={() => setManual('')}>
+      <div className="modal-body">
+        <Field label="Address"><input readOnly autoFocus value={manual} onFocus={event => event.target.select()} onClick={event => event.currentTarget.select()} /></Field>
+      </div>
+      <div className="modal-footer"><Button type="button" onClick={() => setManual('')}>Done</Button></div>
+    </Modal>}
+  </>;
+}
 export function useAsync<T>(load: () => Promise<T>, deps: React.DependencyList) {
   const [data, setData] = useState<T>(); const [error, setError] = useState<string>(); const [loading, setLoading] = useState(true); const [refresh, setRefresh] = useState(0);
   useEffect(() => { let active = true; setLoading(true); setError(undefined); load().then(value => { if (active) setData(value); }).catch(e => { if (active) setError(String(e.message || e)); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, [...deps, refresh]);

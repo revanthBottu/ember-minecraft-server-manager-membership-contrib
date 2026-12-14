@@ -1,6 +1,15 @@
 import { z } from "zod";
+import { isIP } from "node:net";
+import { joinAddress } from "./playit/api";
 import type { CommandName } from "../shared/types";
 const id = z.string().min(1).max(200);
+const slotId = z.uuid();
+const joinTarget = z.string().min(1).max(260).refine((text) => {
+  if (joinAddress(text)) return true;
+  const match = /^(?:\[([\da-f:]+)\]|(localhost|[\d.]+)):([1-9]\d{0,4})$/i.exec(text);
+  return !!match && +match[3] <= 65535 &&
+    (match[1] ? isIP(match[1]) === 6 : match[2] === "localhost" || isIP(match[2]) === 4);
+}, "Invalid Minecraft address.");
 const pathname = z
   .string()
   .max(32768)
@@ -65,6 +74,13 @@ export const commandSchemas: Record<CommandName, z.ZodType> = {
   "app.runtimes": z.undefined(),
   "drive.status": z.undefined(),
   "playit.status": z.undefined(),
+  "app.copy": z.discriminatedUnion("kind", [
+    z.strictObject({kind:z.literal("address"),text:joinTarget}),
+    z.strictObject({kind:z.literal("logs"),text:z.string().min(1).max(8388608).refine(v=>!v.includes("\0"))}),
+  ]),
+  "playit.reserve": z.undefined(),
+  "playit.importSlot": z.strictObject({candidateId:slotId}),
+  "playit.releaseSlot": z.strictObject({slotId}),
   "playit.setup": z.undefined(),
   "playit.reopen": z.undefined(),
   "playit.cancel": z.undefined(),
@@ -72,7 +88,7 @@ export const commandSchemas: Record<CommandName, z.ZodType> = {
   "playit.disconnect": z.undefined(),
   "playit.retry": z.undefined(),
   "playit.defaults": z.strictObject({autoShareNew:z.boolean()}),
-  "playit.share": z.strictObject({id,enabled:z.boolean()}),
+  "playit.share": z.strictObject({id,enabled:z.boolean(),slotId:slotId.optional()}).refine(v=>v.enabled || !v.slotId),
   "playit.release": z.strictObject({id}),
   "drive.configure": z.object({clientId:z.string().max(300).optional(),clientSecret:z.string().max(500).optional(),credentialsFile:pathname.optional()}),
   "drive.connect": z.undefined(),
@@ -113,6 +129,7 @@ export const commandSchemas: Record<CommandName, z.ZodType> = {
   "software.versions": z.object({ kind, minecraftVersion: version.optional() }),
   "server.create": install,
   "server.get": z.object({ id }),
+  "server.launch": z.strictObject({id,port:z.number().int().min(1024).max(65535),tunnel:z.union([z.enum(["private","auto"]),slotId])}),
   "server.action": z.object({
     id,
     action: z.enum([

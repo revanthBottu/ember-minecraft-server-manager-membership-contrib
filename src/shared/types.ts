@@ -48,8 +48,19 @@ export interface DriveBackupState { serverId: string; status: 'idle' | 'waiting'
 export interface DriveDesktopStatus {installed:boolean;running:boolean;candidates:{path:string;label:string}[];folder?:string;recognized?:boolean;warning?:string;}
 export interface DriveStatus { configured: boolean; connected: boolean; connecting: boolean; mode?:'desktop'|'api'; desktop?:DriveDesktopStatus; clientId?: string; email?: string; displayName?: string; folderUrl?: string; error?: string; backups: DriveBackupState[]; }
 export interface Activity { id: string; time: string; title: string; detail: string; serverId?: string; }
+export interface PlayitTunnelSlot {
+  id: string;
+  number: number;
+  imported?: boolean;
+  state: 'available' | 'in-use' | 'pending' | 'error';
+  address?: string;
+  serverId?: string;
+  port?: number;
+  error?: string;
+}
 export interface PlayitServerStatus {
   serverId: string;
+  slotId?: string;
   enabled: boolean;
   state: 'private' | 'waiting' | 'connecting' | 'ready' | 'error';
   address?: string;
@@ -61,6 +72,11 @@ export interface PlayitStatus {
   linked: boolean;
   agent: 'offline' | 'connecting' | 'online';
   autoShareNew: boolean;
+  slots: PlayitTunnelSlot[];
+  importable: {id:string;address:string}[];
+  poolBusy: boolean;
+  poolError?: string;
+  otherPorts: number;
   error?: string;
   servers: PlayitServerStatus[];
 }
@@ -69,6 +85,7 @@ export interface ServerDetail { server: ServerRecord; stats?: ServerStats; logs:
 export interface SoftwareVersion { id: string; stable: boolean; javaVersion?: number; }
 export interface Commands {
   'app.bootstrap': { input: undefined; output: Bootstrap };
+  'app.copy': { input:{text:string;kind:'address'|'logs'}; output:void };
   'app.settings': { input: Partial<Omit<AppSettings,'curseforgeConfigured'>> & { curseforgeApiKey?: string }; output: AppSettings };
   'app.pickFile': { input: { type: 'archive' | 'jar' | 'directory' | 'world' | 'file' }; output: string | null };
   'app.openExternal': { input: { url: string }; output: void };
@@ -83,7 +100,10 @@ export interface Commands {
   'playit.disconnect': { input: undefined; output: PlayitStatus };
   'playit.retry': { input: undefined; output: PlayitStatus };
   'playit.defaults': { input: {autoShareNew:boolean}; output: PlayitStatus };
-  'playit.share': { input: {id:string;enabled:boolean}; output: PlayitStatus };
+  'playit.share': { input: {id:string;enabled:boolean;slotId?:string}; output: PlayitStatus };
+  'playit.reserve': { input: undefined; output: PlayitStatus };
+  'playit.importSlot': { input: {candidateId:string}; output: PlayitStatus };
+  'playit.releaseSlot': { input: {slotId:string}; output: PlayitStatus };
   'playit.release': { input: {id:string}; output: PlayitStatus };
   'drive.configure': { input: { clientId?: string; clientSecret?: string; credentialsFile?: string }; output: DriveStatus };
   'drive.connect': { input: undefined; output: DriveStatus };
@@ -99,6 +119,7 @@ export interface Commands {
   'server.create': { input: InstallRequest; output: ServerRecord };
   'server.get': { input: { id: string }; output: ServerDetail };
   'server.action': { input: { id: string; action: 'start' | 'stop' | 'restart' | 'kill' | 'accept-eula' | 'duplicate' | 'open-folder' | 'retry' }; output: ServerRecord };
+  'server.launch': { input:{id:string;port:number;tunnel:'private'|'auto'|string}; output:ServerRecord };
   'server.automation': { input: {id:string;autoStart?:boolean;autoRestart?:boolean}; output:ServerRecord };
   'server.command': { input: { id: string; command: string }; output: void };
   'server.update': { input: { id: string; name?: string; minMemory?: number; maxMemory?: number; jvmArgs?: string[]; properties?: Record<string,string> }; output: ServerRecord };

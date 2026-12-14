@@ -27,6 +27,7 @@ import { DriveFolderClient, driveFolderReceipt, type DriveFolderReceipt, type Dr
 import { version as packageVersion } from '../../package.json';
 import { ServerAutomation } from './automation';
 import { PlayitManager, type PlayitOptions } from './playit/manager';
+import { portAvailable } from './runtime/status';
 import { renameWithRetry } from './atomic-rename';
 import { Store } from "./store";
 import { Catalog } from "./catalog";
@@ -62,6 +63,7 @@ import {
 } from "./properties";
 
 export interface DesktopActions {
+  copyText?(text: string): Promise<void> | void;
   pickFile(
     type: "archive" | "jar" | "directory" | "world" | "file",
   ): Promise<string | null>;
@@ -659,6 +661,7 @@ export class AppService {
     id: string,
     action: Commands["server.action"]["input"]["action"],
     automaticGuard?:()=>boolean,
+    launch?:Commands['server.launch']['input'],
   ): Promise<ServerRecord> {
     if (action === "open-folder") {
       const server = this.store.server(id);
@@ -690,6 +693,12 @@ export class AppService {
       if (action === "start" || action === "restart") {
         if (action === "restart") await this.runtime.stop(id);
         server = this.store.server(id);
+        if (launch) {
+          this.stopped(id);
+          if (server.kind !== 'velocity' && !server.eulaAccepted)
+            throw new Error('Read and explicitly accept the Minecraft EULA before starting this server.');
+          if (!server.launch || server.status === 'failed') throw new Error('Finish installing this server before starting it.');
+        }
         const mods = await scanMods(
           server.directory,
           this.store.mods(id),
@@ -707,8 +716,40 @@ export class AppService {
             "Server port configuration differs from Ember. Save the desired port in Server Settings.",
           );
         if(this.closing||automaticGuard&&!automaticGuard())throw new Error('Automatic start was cancelled.');
-        this.playit.beforeStart(server, props);
-        await this.runtime.start(server);
+        if (launch && launch.tunnel !== 'private' && (props['online-mode'] !== 'true' || props['server-ip'] !== '127.0.0.1'))
+          throw new Error('Choose Private or enable online mode and bind to 127.0.0.1 in Server Settings.');
+        const port = launch && launch.port !== server.port ? this.nextPort(launch.port) : undefined;
+        const original = server;
+        let cancelLaunch: (() => void) | undefined, portWritten = false;
+        const writePort = (value: number) => {
+          const update = {'server-port': String(value)};
+          return original.kind === 'velocity' ? writeProxyProperties(original, update) : writeProperties(original.directory, update);
+        };
+        try {
+          if (port !== undefined && !await portAvailable(port))
+            throw new Error('Port ' + port + ' is already in use. Choose a different local port.');
+          if (launch) cancelLaunch = this.playit.beginLaunch(id, launch.tunnel);
+          if (port !== undefined) {
+            await writePort(port);
+            portWritten = true;
+            props['server-port'] = String(port);
+            server = {...server, port};
+            this.saveServer(server);
+          }
+          this.playit.beforeStart(server, props);
+          await this.runtime.start(server);
+        } catch (error) {
+          if (!this.runtime.isRunning(id)) {
+            cancelLaunch?.();
+            if (portWritten) {
+              await writePort(original.port);
+              this.saveServer({...this.store.server(id),port:original.port});
+            }
+          }
+          throw error;
+        } finally {
+          if (port !== undefined) this.reservedPorts.delete(port);
+        }
       }
       if (action === "stop") await this.runtime.stop(id);
       if (action === "kill") await this.runtime.stop(id, true);
@@ -1334,6 +1375,10 @@ export class AppService {
     let result: unknown;
     if (this.closing) throw new Error("Application is shutting down.");
     switch (method) {
+      case "app.copy":
+        if (!this.desktop.copyText) throw new Error("Clipboard unavailable. Select the text and press Ctrl+C.");
+        await this.desktop.copyText(p.text);
+        break;
       case "app.bootstrap":
         result = this.bootstrap();
         break;
@@ -1354,7 +1399,13 @@ export class AppService {
       case "playit.defaults":
         this.playit.defaults(p.autoShareNew); result = this.playit.status(); break;
       case "playit.share":
-        this.playit.setShare(p.id,p.enabled); result = this.playit.status(); break;
+        this.playit.setShare(p.id,p.enabled,p.slotId); result = this.playit.status(); break;
+      case "playit.reserve":
+        this.playit.reserve(); result = this.playit.status(); break;
+      case "playit.importSlot":
+        this.playit.importSlot(p.candidateId); result = this.playit.status(); break;
+      case "playit.releaseSlot":
+        await this.playit.releaseSlot(p.slotId); result = this.playit.status(); break;
       case "playit.release":
         await this.playit.release(p.id); result = this.playit.status(); break;
       case "app.settings": {
@@ -1490,6 +1541,9 @@ export class AppService {
         break;
       case "server.get":
         result = await this.detail(p.id);
+        break;
+      case "server.launch":
+        result = await this.action(p.id, "start", undefined, p);
         break;
       case "server.action":
         result = await this.action(p.id, p.action);

@@ -136,6 +136,15 @@ describe('playit.gg provider boundaries', () => {
     for (const [method, value] of [
       ['playit.share', { id, enabled: true, port: 80 }],
       ['playit.share', { id, enabled: 'true' }],
+      ['playit.share', { id, enabled: false, slotId: randomUUID() }],
+      ['playit.reserve', { count: 10 }],
+      ['playit.importSlot', { candidateId: randomUUID(), origin: 'localhost:9000' }],
+      ['playit.releaseSlot', { slotId: 'auto' }],
+      ['playit.releaseSlot', { slotId: randomUUID(), tunnelId: randomUUID() }],
+      ['server.launch', { id, port: 1023, tunnel: 'private' }],
+      ['server.launch', { id, port: 65536, tunnel: 'auto' }],
+      ['server.launch', { id, port: 25565, tunnel: '127.0.0.1:80' }],
+      ['server.launch', { id, port: 25565, tunnel: 'auto', ip: '0.0.0.0' }],
       ['playit.setup', { url: 'https://example.org' }],
       ['playit.reopen', { code: 'abc' }],
       ['playit.release', { id, tunnelId: randomUUID() }],
@@ -145,6 +154,32 @@ describe('playit.gg provider boundaries', () => {
       ['playit.delete', undefined],
     ] as const)
       expect(() => validateCommand(method, value)).toThrow();
+  });
+  it('limits clipboard writes to join addresses and bounded logs and has no read command', () => {
+    for (const text of [
+      'localhost:25565',
+      '127.0.0.1:65535',
+      '[2001:db8::42]:25672',
+      'friends.example.org',
+      'play.example.org:34567',
+    ])
+      expect(validateCommand('app.copy', { kind: 'address', text })).toEqual({ kind: 'address', text });
+    for (const text of [
+      'localhost',
+      'a.example.org:65536',
+      '256.0.0.1:34567',
+      '[beef]:123',
+      'friends.example.org\nother',
+      'https://friends.example.org',
+      'server.example.org\0',
+    ])
+      expect(() => validateCommand('app.copy', { kind: 'address', text })).toThrow();
+    for (const text of ['', 'a\0b', 'x'.repeat(8388609)])
+      expect(() => validateCommand('app.copy', { kind: 'logs', text })).toThrow();
+    expect(() => validateCommand('app.paste', undefined)).toThrow();
+    expect(() =>
+      validateCommand('app.copy', { kind: 'address', text: 'friends.example.org', html: 'markup' }),
+    ).toThrow();
   });
   it('isolates the real key, preserves 64-bit IDs and injects only Ember-selected loopback origins', async () => {
     const large = '18446744073709551613';

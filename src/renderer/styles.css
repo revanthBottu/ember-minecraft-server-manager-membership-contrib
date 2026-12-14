@@ -68,17 +68,90 @@
 .playit-address > div { flex-basis: 235px }
 .playit-address span { display: block; text-transform: uppercase; font-size: 9px; font-weight: 600; letter-spacing: 1.3px; color: var(--playit-tone) }
 .playit-address strong { display: block; font-size: 18px; font-weight: 600; margin-top: 4px; overflow-wrap: anywhere; user-select: all }
-.playit-reservation, .playit-warning {
+.playit-warning {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 16px;
   margin-top: 14px;
 }
-.playit-reservation { border-top: 1px solid var(--border); padding-top: 14px }
-.playit-reservation > div, .playit-warning p { flex: 1 1 260px; min-width: 0 }
-.playit-reservation strong { color: var(--secondary); font-size: 11px; font-weight: 600 }
-.playit-reservation code { display: block; overflow-wrap: anywhere; user-select: all; margin-top: 3px }
+.playit-warning p { flex: 1 1 260px; min-width: 0 }
+.connection-panel .server-address strong, .connection-lan code, .tunnel-details code { user-select: all }
+.server-card-tags .btn, .tunnel-pool .btn { min-height: 30px; padding: 6px 10px; gap: 6px; font-size: 10px }
+.server-card-tags .btn { margin-left: auto }
+.playit-settings .tunnel-pool { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 17px }
+.tunnel-heading, .tunnel-row, .tunnel-row label, .tunnel-modes label, .tunnel-port {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tunnel-heading, .tunnel-title { flex-wrap: wrap }
+.tunnel-heading > div { margin-right: auto }
+.tunnel-heading h3, .tunnel-port strong, .tunnel-modes strong { font-size: 13px; font-weight: 650 }
+.tunnel-heading p, .tunnel-pool > p, .tunnel-launch > p, .tunnel-launch small, .tunnel-details small, .tunnel-notice {
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.tunnel-pool > p, .tunnel-launch > p { margin-top: 8px }
+.tunnel-heading p { margin-top: 2px }
+.tunnel-launch p[role=alert], .tunnel-details .text-red { color: var(--red) }
+.tunnel-list {
+  margin-top: 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--bg);
+}
+.tunnel-row { padding: 10px 13px; gap: 9px; min-width: 0 }
+.tunnel-row + .tunnel-row { border-top: 1px solid var(--border) }
+.tunnel-row label, .tunnel-details { flex: 1; min-width: 0 }
+.tunnel-title { display: flex; align-items: center; gap: 4px 9px; font-size: 10px; color: var(--secondary) }
+.tunnel-title strong { font-size: 12px; font-weight: 600; color: var(--text) }
+.tunnel-details code, .tunnel-details small, .tunnel-modes small, .tunnel-port small { display: block; margin-top: 3px }
+.tunnel-details code { color: var(--secondary); font-size: 12px; overflow-wrap: anywhere }
+.tunnel-row .btn-ghost { color: var(--red) }
+.modal:has(.tunnel-launch) { width: min(616px, calc(100vw - 40px)) }
+.modal:has(.tunnel-launch) .modal-head p { overflow-wrap: anywhere; color: var(--secondary) }
+.modal-body.tunnel-launch { min-inline-size: 0; padding-block: 19px }
+.tunnel-launch input[type=radio] { width: 16px; height: 16px; flex: none; accent-color: var(--accent); cursor: inherit }
+.tunnel-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px }
+.tunnel-modes label { padding: 12px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg) }
+.tunnel-modes strong { display: flex; align-items: center; gap: 7px }
+.tunnel-modes label, .tunnel-row label { cursor: pointer }
+.tunnel-modes label:has(:disabled), .tunnel-row label:has(:disabled) { cursor: not-allowed }
+.tunnel-modes label:has(:disabled) { opacity: .65 }
+.tunnel-modes label:hover:has(:enabled), .tunnel-row:has(label:hover input:enabled) { background: var(--surface-hover) }
+.tunnel-modes label:has(:checked), .tunnel-row:has(:checked) {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+.tunnel-row:has(:checked) + .tunnel-row { border-color: var(--accent) }
+.tunnel-port { margin-top: 18px; justify-content: space-between }
+.tunnel-port input { width: 105px; flex: none; font-size: 13px; font-variant-numeric: tabular-nums }
+.tunnel-port input[aria-invalid=true] { border-color: var(--red) }
+.tunnel-notice { display: flex; align-items: center; gap: 9px; color: var(--amber); margin-top: 14px }
+.tunnel-notice svg { flex: none }
+.tunnel-feedback {
+  flex: 1;
+  align-self: center;
+  color: var(--red);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  max-height: 16vh;
+  overflow-y: auto;
+}
+@media(max-height:800px) {
+  .modal:has(.tunnel-launch) .modal-head { padding-block: 15px }
+  .modal:has(.tunnel-launch) .modal-head p { margin-top: 3px }
+  .modal:has(.tunnel-launch) .modal-footer { padding-block: 13px }
+  .modal-body.tunnel-launch { padding-block: 14px }
+  .tunnel-modes { margin-bottom: 12px }
+  .tunnel-modes label, .tunnel-launch .tunnel-row { padding-block: 7px }
+  .tunnel-port, .tunnel-notice { margin-top: 11px }
+}
 
 .server-header>div.server-header-actions{flex-wrap:wrap;margin-left:0}
 .server-header>div:nth-child(2):has(.server-title-row){flex-basis:330px}

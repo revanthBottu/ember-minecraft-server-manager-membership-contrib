@@ -182,6 +182,69 @@ test('playit.gg stays opt-in across startup, navigation and existing-server chan
   await expect(page.getByRole('region',{name:'Your connection'})).toContainText('Local only');
 });
 
+test('linked startup shows eligible tunnels, copies the public address and submits the selected local port',async()=>{
+  const root=path.resolve('.local/e2e',randomUUID());
+  const store=await Store.open(root,path.resolve('node_modules/sql.js/dist/sql-wasm.wasm'));
+  const id=randomUUID(),directory=path.join(root,'servers',id);
+  await fs.mkdir(directory,{recursive:true});
+  const server:ServerRecord={id,name:'Valley',kind:'vanilla',minecraftVersion:'1.21.1',directory,
+    status:'stopped',port:25565,minMemory:512,maxMemory:1024,eulaAccepted:true,createdAt:new Date().toISOString(),
+    runtimeVerified:false,jvmArgs:[]};
+  store.put('server',id,server);store.put('settings','app',{onboardingComplete:true});store.close();
+  await launch(root);
+  await page.getByRole('button',{name:'My Servers',exact:true}).click();
+  const app=await page.evaluate(()=>window.ember.invoke('app.bootstrap',undefined));
+  const slotId=randomUUID(),candidateId=randomUUID(),address='friends.example.test:31234';
+  app.playit={...app.playit,linked:true,agent:'online',state:'linked',otherPorts:1,
+    servers:[{serverId:id,enabled:true,state:'waiting',slotId,address}],
+    importable:[{id:candidateId,address:'existing.example.test'}],
+    slots:[{id:slotId,number:1,state:'available',address},
+      {id:randomUUID(),number:2,state:'in-use',serverId:randomUUID(),port:25566},
+      {id:randomUUID(),number:3,state:'pending'}]};
+  // Stub just the linked account in this isolated Electron process. No game, network or clipboard.
+  await desktop.evaluate(({ipcMain,BrowserWindow},state)=>{
+    const calls:unknown[]=[];
+    Object.assign(globalThis,{poolCalls:calls});
+    ipcMain.removeHandler('ember:invoke');
+    ipcMain.handle('ember:invoke',(_event,{method,input})=>{
+      if(method==='app.bootstrap') return {ok:true,value:state};
+      calls.push({method,input});
+      if(method==='playit.importSlot') {
+        state.playit.slots.push({id:input.candidateId,number:4,state:'available',imported:true,address:state.playit.importable[0].address});
+        state.playit.importable=[];state.playit.otherPorts=0;
+      }
+      return {ok:true,value:method==='server.launch'?state.servers[0]:undefined};
+    });
+    BrowserWindow.getAllWindows()[0].webContents.send('ember:event',{type:'playit',data:state.playit});
+  },app);
+  await page.locator('.server-card').filter({hasText:server.name}).getByRole('button',{name:'Start',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Start server',exact:true});
+  const radio=(name:string)=>dialog.getByRole('radio',{name,exact:true});
+  await expect(radio('Tunnel 1')).toBeChecked();
+  await expect(radio('Tunnel 2')).toBeDisabled();
+  await expect(radio('Tunnel 3')).toBeDisabled();
+  await dialog.getByRole('button',{name:'Copy address for tunnel 1'}).click();
+  await dialog.getByRole('button',{name:'Use in Ember'}).click();
+  await page.getByRole('dialog',{name:'Use this tunnel in Ember?'}).getByRole('button',{name:'Confirm'}).click();
+  await expect(radio('Tunnel 4')).toBeEnabled();
+  await radio('Private').check();
+  await radio('Automatic').check();
+  await radio('Tunnel 1').check();
+  const start=dialog.getByRole('button',{name:'Start server',exact:true});
+  const port=dialog.getByRole('spinbutton',{name:'Local port'});
+  await port.fill('1023');
+  await expect(start).toBeDisabled();
+  await port.fill('31000');
+  await start.click();
+  await expect(dialog).toHaveCount(0);
+  const calls=await desktop.evaluate(()=> (globalThis as typeof globalThis & {poolCalls:unknown[]}).poolCalls);
+  expect(calls).toEqual(expect.arrayContaining([
+    {method:'app.copy',input:{kind:'address',text:address}},
+    {method:'playit.importSlot',input:{candidateId}},
+    {method:'server.launch',input:{id,port:31000,tunnel:slotId}},
+  ]));
+});
+
 test('repeated quit remains intercepted until graceful shutdown completes', async () => {
   const root = path.resolve('.local/e2e',randomUUID());
   await launch(root);
@@ -407,6 +470,23 @@ test('server automation persists independently and connections respect configure
   await expect(connection.locator('.server-address strong')).toHaveText('127.0.0.1:25670');
   await expect(connection.getByRole('button',{name:'Copy LAN address',exact:true})).toBeDisabled();
   await screenshot('25-connection-local.png');
+  // Exercise the real validated IPC handler without touching the user's clipboard.
+  await desktop.evaluate(({clipboard})=>{
+    let saved = '';
+    clipboard.writeText = async text=>{ saved=text; };
+    clipboard.readText = async ()=>saved;
+  });
+  const copy=connection.getByRole('button',{name:'Copy address',exact:true});
+  await copy.click();
+  await expect(copy).toHaveText('Copied');
+  expect(await desktop.evaluate(({clipboard})=>clipboard.readText())).toBe('127.0.0.1:25670');
+  await page.evaluate(()=>window.ember.invoke('app.copy',{kind:'address',text:'join.example.org:31876'}));
+  expect(await desktop.evaluate(({clipboard})=>clipboard.readText())).toBe('join.example.org:31876');
+  await desktop.evaluate(({clipboard})=>{clipboard.readText=async()=>'different';});
+  await copy.click();
+  const manual=page.getByRole('dialog',{name:'Copy address manually'});
+  await expect(manual.getByRole('textbox')).toHaveValue('127.0.0.1:25670');
+  await manual.getByRole('button',{name:'Done'}).click();
   await page.locator('.automation-overview>summary').click();
   await expect(page.getByRole('switch',{name:'Start when Ember opens'})).not.toBeChecked();
   await expect(page.getByRole('switch',{name:'Restart after a crash'})).not.toBeChecked();
