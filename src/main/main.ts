@@ -240,7 +240,6 @@ async function main() {
   });
   if (devUrl) await window.loadURL(devUrl);
   else await window.loadFile(renderer);
-  service.catalog.startIndexUpdates();
 }
 app.on("before-quit", (event) => {
   if (quitting) return;

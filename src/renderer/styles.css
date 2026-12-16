@@ -5,6 +5,8 @@
 .pack-filter { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:12px; }
 .pack-filter strong { font-size:12px; overflow-wrap:anywhere; }
 .pack-filter select { font-size:11px; }
+.pack-coverage { display:flex; align-items:center; flex:1 0 100%; flex-wrap:wrap; gap:8px 14px; font-size:11px; color:var(--secondary); }
+.pack-coverage > :first-child { margin-right:auto; }
 .related-modpacks { margin-top:18px; }
 .related-modpacks .section-title { flex-wrap:wrap; }
 .membership-list { margin-top:12px; }

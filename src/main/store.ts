@@ -172,6 +172,7 @@ export class Store {
       theme: "dark",
       storagePath: root,
       downloadConcurrency: 4,
+      backgroundPackIndex: false,
       defaultMemory: 4096,
       backupRetention: 5,
       backupIntervalHours: 0,

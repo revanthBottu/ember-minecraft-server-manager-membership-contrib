@@ -294,6 +294,7 @@ export class AppService {
     if(this.settings().googleDriveMode==='desktop')await this.refreshDriveDesktop();
     this.playit.initialize();
     this.automation.startConfigured();
+    this.catalog.setIndexUpdates(this.settings().backgroundPackIndex);
   }
   saveServer(server: ServerRecord) {
     this.store.put("server", server.id, server);
@@ -1497,6 +1498,7 @@ export class AppService {
         this.validateMemory(256, settings.defaultMemory);
         this.store.put("settings", "app", settings);
         this.downloads.setConcurrency(settings.downloadConcurrency);
+        if (changes.backgroundPackIndex !== undefined) this.catalog.setIndexUpdates(settings.backgroundPackIndex);
         result = this.settings();
         break;
       }

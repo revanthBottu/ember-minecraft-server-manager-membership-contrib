@@ -91,7 +91,7 @@ export async function inspectPackArchive(file: CatalogFile, provider: Provider, 
   const hasOverrideMods = (folders: string[]) => [...archive.entries].some(entry => entry.endsWith('.jar') && folders.some(folder => entry.startsWith(`${archive.directory}${folder}/mods/`)));
   if (provider === 'curseforge') {
     const manifest = parseCurseForgeManifest(archive.value);
-    return { modIds: manifest.files.filter(file => file.required).map(file => String(file.projectID)), complete: !hasOverrideMods([manifest.overrides.toLowerCase()]) };
+    return { modIds: manifest.files.filter(file => file.required).map(file => String(file.projectID)), complete: !hasOverrideMods([validateRelative(manifest.overrides).join('/').toLowerCase()]) };
   }
   const manifest = parseMrpack(archive.value);
   const hashes = [...new Set(manifest.files.filter(file => /^mods\/.+\.jar$/i.test(file.path) && (!file.env || file.env.client === 'required')).map(file => file.hashes.sha1.toLowerCase()))];
@@ -99,7 +99,7 @@ export async function inspectPackArchive(file: CatalogFile, provider: Provider, 
   let complete = !hasOverrideMods(['overrides', 'client-overrides']);
   for (let offset = 0; offset < hashes.length; offset += 100) {
     const batch = hashes.slice(offset, offset + 100);
-    const versions = await requestJson<Record<string, { project_id?: string }>>('https://api.modrinth.com/v2/version_files', {}, 60_000, { body: { hashes: batch, algorithm: 'sha1' }, signal });
+    const versions = await requestJson<Record<string, { project_id?: string }>>('https://api.modrinth.com/v2/version_files', {}, 0, { body: { hashes: batch, algorithm: 'sha1' }, signal });
     for (const hash of batch) {
       const id = versions[hash]?.project_id;
       if (id && /^[a-zA-Z0-9]{1,64}$/.test(id)) modIds.add(id);

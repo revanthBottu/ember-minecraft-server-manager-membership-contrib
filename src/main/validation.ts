@@ -57,6 +57,7 @@ export const commandSchemas: Record<CommandName, z.ZodType> = {
     theme: z.enum(["dark", "light", "system"]).optional(),
     storagePath: pathname.optional(),
     downloadConcurrency: z.number().int().min(1).max(12).optional(),
+    backgroundPackIndex: z.boolean().optional(),
     defaultMemory: memory.optional(),
     backupRetention: z.number().int().min(1).max(100).optional(),
     backupIntervalHours: z.number().min(0).max(720).optional(),

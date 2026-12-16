@@ -93,22 +93,26 @@ it('indexes Modrinth client manifests by hash and answers filtered and ranked se
 it('uses authorized CurseForge manifests and explicit Include metadata without treating restricted packs as exclusions', async () => {
   const apiKey = randomUUID();
   const catalog = new Catalog({ indexRoot: await testRoot(), getCurseforgeKey: () => apiKey }); catalogs.push(catalog);
-  const projectIds = [941, 942, 943];
+  const projectIds = [941, 942, 943, 944];
+  const bundled = await packZip('manifest.json', {
+    manifestType: 'minecraftModpack', manifestVersion: 1, name: 'Bundled', overrides: 'overrides/',
+    minecraft: { version: '1.21.1', modLoaders: [{ id: 'forge-52.0.1', primary: true }] }, files: [],
+  }, true);
   const archive = await packZip('manifest.json', { manifestType: 'minecraftModpack', manifestVersion: 1, name: 'CF Pack', minecraft: { version: '1.21.1', modLoaders: [{ id: 'forge-52.0.1', primary: true }] }, files: [{ projectID: 99, fileID: 100, required: false }] });
   const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
-    if (url.hostname === 'edge.forgecdn.net') { expect(new Headers(init?.headers).has('x-api-key')).toBe(false); return new Response(new Uint8Array(archive)); }
-    if (url.pathname === '/v1/mods/search') return Response.json({ data: projectIds.map(id => ({ id, name: `Pack ${id}`, slug: `pack-${id}`, classId: 4471, dateModified: '2026-01-01', downloadCount: 100 })), pagination: { totalCount: 3 } });
+    if (url.hostname === 'edge.forgecdn.net') { expect(new Headers(init?.headers).has('x-api-key')).toBe(false); return new Response(new Uint8Array(url.pathname.endsWith('/bundled.zip') ? bundled : archive)); }
+    if (url.pathname === '/v1/mods/search') return Response.json({ data: projectIds.map(id => ({ id, name: `Pack ${id}`, slug: `pack-${id}`, classId: 4471, dateModified: '2026-01-01', downloadCount: 100 })), pagination: { totalCount: projectIds.length } });
     const modId = Number(url.pathname.split('/').at(-2));
-    return Response.json({ data: [{ id: modId * 10, modId, displayName: 'Release', fileName: 'pack.zip', fileLength: archive.length, fileDate: '2026-01-01', releaseType: 1, gameVersions: ['1.21.1', 'Forge'], downloadUrl: modId === 941 ? 'https://edge.forgecdn.net/files/test/pack.zip' : null, dependencies: [{ modId: 99, relationType: modId === 942 ? 6 : 3 }] }] });
+    return Response.json({ data: [{ id: modId * 10, modId, displayName: 'Release', fileName: 'pack.zip', fileLength: modId === 944 ? bundled.length : archive.length, fileDate: '2026-01-01', releaseType: 1, gameVersions: ['1.21.1', 'Forge'], downloadUrl: modId === 944 ? 'https://edge.forgecdn.net/files/test/bundled.zip' : modId === 941 ? 'https://edge.forgecdn.net/files/test/pack.zip' : null, dependencies: [{ modId: 99, relationType: modId === 942 ? 6 : 3 }] }] });
   });
   vi.stubGlobal('fetch', fetcher);
   const scope = { provider: 'curseforge', query: 'fixture' } as const;
-  expect(await catalog.indexPacks(scope)).toMatchObject({ checked: 3, complete: 1 });
+  expect(await catalog.indexPacks(scope)).toMatchObject({ checked: 4, complete: 1 });
   const query = { provider: 'curseforge', query: '', type: 'modpack' } as const;
   expect((await catalog.search({ ...query, modFilter: { modId: '99', mode: 'include' } })).projects.map(pack => pack.id)).toEqual(['942']);
   expect((await catalog.search({ ...query, modFilter: { modId: '99', mode: 'exclude' } })).projects.map(pack => pack.id)).toEqual(['941']);
-  expect(fetcher.mock.calls.filter(([url]) => new URL(url).hostname === 'edge.forgecdn.net')).toHaveLength(1);
+  expect(fetcher.mock.calls.filter(([url]) => new URL(url).hostname === 'edge.forgecdn.net')).toHaveLength(2);
 });
 
 it('continues in bounded pages, persists progress, and does not recheck previous pages to answer a new mod query', async () => {
@@ -187,6 +191,60 @@ it('refreshes popular and recently updated packs independently of searches and p
     restoreRename?.();
     vi.useRealTimers();
     await indexer.shutdown();
+  }
+});
+
+it('cancels automatic scans when disabled, keeps manual scans usable and can restart', async () => {
+  const scope = { provider: 'modrinth', query: '' } as const;
+  let active!: AbortSignal;
+  const findPacks = vi.fn(async (_scope, offset: number, _limit: number, signal: AbortSignal) => {
+    if (!active) {
+      active = signal;
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      signal.throwIfAborted();
+    }
+    return { projects: [], total: 0, offset };
+  });
+  const indexer = new PackIndexer({ root: await testRoot(), findPacks, inspect: vi.fn() });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(findPacks).not.toHaveBeenCalled();
+    indexer.start(() => ['modrinth']);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(findPacks).toHaveBeenCalledOnce());
+    indexer.stop();
+    expect(active.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(findPacks).toHaveBeenCalledOnce();
+    await indexer.refresh({ ...scope, query: 'user search' }, true);
+    expect(findPacks).toHaveBeenCalledTimes(2);
+    indexer.start(() => ['modrinth']);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(findPacks).toHaveBeenCalledTimes(4));
+  } finally {
+    await indexer.shutdown();
+    vi.useRealTimers();
+  }
+});
+
+it('lets a manual search check again after a completed scope expires', async () => {
+  const scope = { provider: 'modrinth', query: 'rare pack' } as const;
+  const findPacks = vi.fn(async () => ({ projects: [], total: 0, offset: 0 }));
+  const indexer = new PackIndexer({ root: await testRoot(), findPacks, inspect: vi.fn() });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    expect((await indexer.refresh(scope, true)).canContinue).toBe(false);
+    await indexer.refresh(scope, true);
+    expect(findPacks).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+    const result = await indexer.search({ ...scope, type: 'modpack', modFilter: { modId: 'AnotherMod', mode: 'include' } });
+    expect(result.packIndex?.canContinue).toBe(true);
+    await indexer.refresh(scope, true);
+    expect(findPacks).toHaveBeenCalledTimes(2);
+  } finally {
+    await indexer.shutdown();
+    vi.useRealTimers();
   }
 });
 

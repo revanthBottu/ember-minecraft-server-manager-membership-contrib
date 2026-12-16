@@ -1,5 +1,12 @@
 ﻿# Test evidence
 
+## Modpack membership review on Windows x64, December 16, 2026
+
+- The production build and **847 local Vitest tests** passed. The real clipboard test runs on hosted Windows only. All **9 Playwright Electron workflows** passed without retries.
+- The original filter marked a CurseForge pack with a trailing slash in its override folder and a bundled mod as fully checked. The regression now verifies it cannot appear in exclusions. CurseForge tests used simulated responses.
+- Tests covered disabling automatic checks during a request, restarting them, checking packs manually with the setting off, and refreshing an exhausted search after 24 hours. The Electron workflow verified the setting defaults to off and saves both ways.
+- A live Modrinth search for Adrenaline on Fabric 1.21.1 inspected three packs. All three matched Sodium, survived reopening the index and were absent from the corresponding exclusions. No games were launched for this review.
+
 ## Modpack membership search on Windows x64, December 15, 2026
 
 - Contribution check on the final snapshot version passed the production build and **845 Vitest checks**, with the hosted clipboard check skipped. The final full Electron run passed all nine workflows with one retry for the existing playit.gg switch test. The playit.gg and Drive folder tests also passed in an isolated rerun after intermittent failures in the first full run.

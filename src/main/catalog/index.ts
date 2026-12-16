@@ -110,7 +110,8 @@ export class Catalog implements CatalogService {
     if (input.provider === 'curseforge') this.cfHeaders();
     return this.packIndexer.refresh(input, input.advance);
   }
-  startIndexUpdates() {
+  setIndexUpdates(enabled: boolean) {
+    if (!enabled) return this.packIndexer?.stop();
     this.packIndexer?.start(() => this.options.getCurseforgeKey()?.trim() ? ['modrinth', 'curseforge'] : ['modrinth']);
   }
   async shutdown() { await this.packIndexer?.shutdown(); }
@@ -152,7 +153,7 @@ export class Catalog implements CatalogService {
       declaredMembers = release => release.dependencies.flatMap(dep => dep.type === 'embedded' && dep.projectId ? [dep.projectId] : []);
     } else {
       this.numeric(id);
-      const raw = await requestJson<{ data: CFFile[] }>(`${CF}/mods/${id}/files?pageSize=50&index=0`, this.cfHeaders(), 60_000, { signal, fresh: true });
+      const raw = await requestJson<{ data: CFFile[] }>(`${CF}/mods/${id}/files?pageSize=50&index=0`, this.cfHeaders(), 0, { signal, fresh: true });
       const files = raw.data.filter(file => !file.isServerPack && String(file.modId) === id && /\.zip$/i.test(file.fileName));
       candidates = files.map(mapCurseForgeVersion);
       declaredMembers = release => (files.find(file => String(file.id) === release.id)?.dependencies || []).flatMap(dep => dep.relationType === 6 ? [String(dep.modId)] : []);
@@ -186,7 +187,7 @@ export class Catalog implements CatalogService {
   async versions(provider: Provider, id: string, minecraftVersion?: string, loader?: string, signal?: AbortSignal): Promise<CatalogVersion[]> {
     if (provider === 'modrinth') {
       const params = new URLSearchParams(); if (minecraftVersion) params.set('game_versions', JSON.stringify([minecraftVersion])); if (loader) params.set('loaders', JSON.stringify([loader]));
-      const raw = await requestJson<MRVersion[]>(`${MR}/project/${encodeURIComponent(id)}/version?${params}`, {}, 60_000, { signal, fresh: !!signal });
+      const raw = await requestJson<MRVersion[]>(`${MR}/project/${encodeURIComponent(id)}/version?${params}`, {}, signal ? 0 : 60_000, { signal, fresh: !!signal });
       if (!Array.isArray(raw)) throw new Error('Invalid Modrinth version response.');
       return raw.map(mapModrinthVersion);
     }

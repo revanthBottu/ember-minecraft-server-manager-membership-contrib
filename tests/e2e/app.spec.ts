@@ -71,7 +71,10 @@ test('filters modpacks by included or excluded mods and opens related packs from
   await page.getByRole('button', { name: 'Filter by mod', exact: true }).click();
   await page.getByRole('textbox', { name: 'Search for a mod' }).fill('Sodium Fixture');
   await page.getByRole('button', { name: /Sodium Fixture/ }).click();
-  await page.getByRole('button', { name: 'Search more', exact: true }).click();
+  await expect(page.locator('.pack-coverage')).toContainText('0 packs checked');
+  await page.getByRole('button', { name: 'Check packs', exact: true }).click();
+  await expect(page.locator('.pack-coverage')).toContainText('2 verified for exclusions');
+  await expect(page.getByRole('button', { name: 'Search more', exact: true })).toBeVisible();
   await expect(page.locator('.project-card h3')).toHaveText(['Popular Pack']);
   await page.getByLabel('Mod membership filter').selectOption('exclude');
   await expect(page.locator('.project-card h3')).toHaveText(['Plain Pack']);
@@ -83,6 +86,15 @@ test('filters modpacks by included or excluded mods and opens related packs from
   await related.getByRole('button', { name: 'Find more modpacks' }).click();
   await expect(page.getByLabel('Mod membership filter')).toHaveValue('include');
   await expect(page.locator('.project-card h3')).toHaveText(['Popular Pack']);
+  await noHorizontalOverflow();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const background = page.getByRole('checkbox', { name: 'Refresh the modpack index in the background' });
+  await expect(background).not.toBeChecked();
+  for (const enabled of [true, false]) {
+    await background.setChecked(enabled);
+    await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect.poll(() => page.evaluate(async () => (await window.ember.invoke('app.bootstrap', undefined)).settings.backgroundPackIndex)).toBe(enabled);
+  }
 });
 
 test.afterEach(async () => {

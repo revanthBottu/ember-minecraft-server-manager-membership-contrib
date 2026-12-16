@@ -75,7 +75,11 @@ export class PackIndex {
   }
 
   scan(scope: PackIndexScope, order: ScanOrder = 'downloads'): Scan | undefined {
-    return this.rows<Scan>('SELECT next_offset, total, started_at FROM pack_scans WHERE provider = ? AND scope = ?', [scope.provider, scopeKey(scope, order)])[0];
+    const scan = this.rows<Scan>('SELECT next_offset, total, started_at FROM pack_scans WHERE provider = ? AND scope = ?', [scope.provider, scopeKey(scope, order)])[0];
+    // An exhausted search (including an empty one) must become refreshable even
+    // on profiles that never run a background scan to clean up old cursors.
+    if (scan && scan.next_offset >= Math.min(scan.total, maxScan) && Date.now() - scan.started_at >= refreshAfter) return undefined;
+    return scan;
   }
 
   needsCheck(project: CatalogProject, now: number): boolean {
@@ -190,6 +194,7 @@ export class PackIndexer {
   private tail: Promise<unknown> = Promise.resolve();
   private opened?: Promise<{ writer: PackIndex; reader: PackIndex }>;
   private timer?: NodeJS.Timeout;
+  private automatic?: AbortController;
 
   constructor(private options: {
     root: string; wasmPath?: string;
@@ -216,38 +221,46 @@ export class PackIndexer {
   }
 
   start(providers: () => Provider[]) {
-    if (this.timer || this.abort.signal.aborted) return;
+    if (this.automatic || this.abort.signal.aborted) return;
+    this.automatic = new AbortController();
+    const signal = this.automatic.signal;
     const schedule = (delay: number) => {
       this.timer = setTimeout(() => {
-        void this.refreshCatalog(providers).finally(() => {
-          if (!this.abort.signal.aborted) schedule(refreshInterval);
+        void this.refreshCatalog(providers, signal).finally(() => {
+          if (!signal.aborted) schedule(refreshInterval);
         }).catch(() => {});
       }, delay).unref();
     };
     schedule(startupDelay);
   }
 
-  private async refreshCatalog(providers: () => Provider[]) {
+  stop() {
+    clearTimeout(this.timer);
+    this.automatic?.abort();
+    this.automatic = undefined;
+  }
+
+  private async refreshCatalog(providers: () => Provider[], signal: AbortSignal) {
     for (const provider of providers()) {
       const scope = { provider, query: '' };
       for (const order of ['downloads', 'updated'] as const) {
-        if (this.abort.signal.aborted) return;
+        if (signal.aborted) return;
         try {
-          const coverage = await this.queue(scope, order === 'downloads', order);
-          if (order === 'downloads' && !coverage.canContinue && !this.abort.signal.aborted) await this.queue(scope, false, order);
+          const coverage = await this.queue(scope, order === 'downloads', order, signal);
+          if (order === 'downloads' && !coverage.canContinue && !signal.aborted) await this.queue(scope, false, order, signal);
         }
         catch { /* A provider failure leaves the current snapshot available for search. */ }
       }
     }
   }
 
-  private queue(scope: PackIndexScope, advance: boolean, order: ScanOrder): Promise<PackIndexCoverage> {
-    this.abort.signal.throwIfAborted();
+  private queue(scope: PackIndexScope, advance: boolean, order: ScanOrder, signal = this.abort.signal): Promise<PackIndexCoverage> {
+    signal.throwIfAborted();
     const key = `${scope.provider}:${scopeKey(scope, order)}`;
     const existing = this.flights.get(key);
     if (existing) return existing;
     if (this.flights.size >= 4) return Promise.reject(new Error('Ember is checking other modpack searches. Try again shortly.'));
-    const flight = this.tail.then(() => this.scanPage(scope, advance, order)).finally(() => this.flights.delete(key));
+    const flight = this.tail.then(() => this.scanPage(scope, advance, order, signal)).finally(() => this.flights.delete(key));
     this.flights.set(key, flight);
     this.tail = flight.catch(() => {});
     return flight;
@@ -261,8 +274,7 @@ export class PackIndexer {
     this.options.onPublish?.();
   }
 
-  private async scanPage(scope: PackIndexScope, advance: boolean, order: ScanOrder) {
-    const signal = this.abort.signal;
+  private async scanPage(scope: PackIndexScope, advance: boolean, order: ScanOrder, signal: AbortSignal) {
     signal.throwIfAborted();
     const index = await this.index();
     this.publish(index, await index.writer.flush());
@@ -291,8 +303,8 @@ export class PackIndexer {
   }
 
   async shutdown() {
+    this.stop();
     this.abort.abort();
-    clearTimeout(this.timer);
     await this.tail;
     const opened = this.opened;
     this.opened = undefined;
