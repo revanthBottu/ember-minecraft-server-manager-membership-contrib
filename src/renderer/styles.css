@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+.pack-filter { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:12px; }
+.pack-filter strong { font-size:12px; overflow-wrap:anywhere; }
+.pack-filter select { font-size:11px; }
+.related-modpacks { margin-top:18px; }
+.related-modpacks .section-title { flex-wrap:wrap; }
+.membership-list { margin-top:12px; }
+.membership-list .version-row div span svg { display:inline-block; vertical-align:middle; }
+
 .playit-settings, .playit-share {
   --playit-tone: var(--accent);
   --playit-fill: var(--accent-bg);

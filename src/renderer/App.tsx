@@ -23,6 +23,7 @@ export default function App() {
   const [server, setServer] = useState<ServerRecord>(); const [project, setProject] = useState<CatalogProject>();
   const [create, setCreate] = useState<{ project?: CatalogProject; version?: CatalogVersion }>();
   const [modTarget, setModTarget] = useState<ServerRecord>();
+  const [packMod, setPackMod] = useState<CatalogProject>();
   const [deleteId, setDeleteId] = useState<string>();
   const [launchId, setLaunchId] = useState<string>();
   const refreshSequence = useRef(0);
@@ -46,7 +47,7 @@ export default function App() {
   useEffect(() => { if (!window.ember) return; const timer = setInterval(() => { void refresh().catch(() => {}); }, 15000); return () => clearInterval(timer); }, [refresh]);
   const notify = (text: string, error = false) => setToast({ text, error, id: Date.now() });
   const run: AppContextValue['run'] = async (fn, success) => { try { const result = await fn(); if (success) notify(success); return result; } catch (e) { notify(e instanceof Error ? e.message : String(e), true); return undefined; } };
-  const navigate = (next: Page) => { setPage(next); if (next !== 'mods') setModTarget(undefined); };
+  const navigate = (next: Page) => { setPage(next); setPackMod(undefined); if (next !== 'mods') setModTarget(undefined); };
   const serverAction: AppContextValue['serverAction'] = async (target, action) => {
     if ((action === 'start' || action === 'restart') && !target.eulaAccepted && target.kind !== 'velocity') { setEulaChecked(false); setEula(target); return; }
     if (action === 'start' && data?.playit.linked) { setLaunchId(target.id); return; }
@@ -55,7 +56,7 @@ export default function App() {
   };
   if (!window.ember) return <div className="boot-screen"><Flame size={44} /><h1>Ember lives on your desktop.</h1><p>Open the Ember application to manage local Minecraft servers.</p><code>npm run dev</code></div>;
   if (!data) return <div className="boot-screen"><Flame size={44} /><h1>Lighting the forge.</h1>{loadError ? <ErrorBox error={loadError} retry={() => void refresh().catch(e => setLoadError(e.message))} /> : <><p>Preparing your local server workshop</p><LoaderCircle className="spin" /></>}</div>;
-  const context: AppContextValue = { data, page, refresh, navigate, requestDelete: s => setDeleteId(s.id), openServer: s => { setServer(s); setPage('server'); }, openProject: p => { setProject(p); setPage('project'); }, create: (p, v) => setCreate({ project: p, version: v }), discoverMods: s => { setModTarget(s); setPage('mods'); }, modTarget, notify, run, serverAction, confirm: (title, message, destructive = false) => new Promise(resolve => setQuestion({ title, message, destructive, resolve })), prompt: (title, label, initial = '') => new Promise(resolve => setPrompt({ title, label, value: initial, resolve })) };
+  const context: AppContextValue = { data, page, refresh, navigate, requestDelete: s => setDeleteId(s.id), openServer: s => { setServer(s); setPage('server'); }, openProject: p => { setProject(p); setPage('project'); }, create: (p, v) => setCreate({ project: p, version: v }), discoverMods: s => { setModTarget(s); setPage('mods'); }, discoverModpacks: mod => { setModTarget(undefined); setPackMod(mod); setPage('modpacks'); }, modTarget, notify, run, serverAction, confirm: (title, message, destructive = false) => new Promise(resolve => setQuestion({ title, message, destructive, resolve })), prompt: (title, label, initial = '') => new Promise(resolve => setPrompt({ title, label, value: initial, resolve })) };
   const launchTarget = launchId && data.servers.find(s => s.id === launchId);
   const deleteTarget = deleteId && data.servers.find(s => s.id === deleteId);
   const finishDeletion = (deleted: ServerRecord) => {
@@ -76,7 +77,7 @@ export default function App() {
       <div className="sidebar-bottom"><div className="local-card"><ShieldCheck size={21}/><div><strong>Your world. Your machine.</strong><p>Locally hosted, always yours.</p></div></div><button className="sidebar-version" onClick={() => navigate('settings')}><span className="avatar">E</span><span>Ember Desktop<small>Version {data.appVersion}</small></span><Settings size={15}/></button></div>
     </aside>
     <main className="main-shell"><div className="topbar"><div className="breadcrumb"><span>Your workspace</span><ChevronRight size={13}/><strong>{page === 'server' ? server?.name : page === 'project' ? project?.title : navigation.find(n => n.id === page)?.name}</strong></div><div className="topbar-right"><span className={`running-pill ${activeCount ? 'is-running' : ''}`}><i/>{activeCount} {activeCount === 1 ? 'server' : 'servers'} running</span><div className="topbar-separator"/><IconButton label="Minecraft documentation" onClick={() => void run(() => invoke('app.openExternal', { url: 'https://www.minecraft.net/en-us/download/server' }))}><CircleHelp size={18}/></IconButton></div></div>
-      <div className="page-content" key={page}>{page === 'home' && <HomePage/>}{(page === 'servers' || page === 'custom') && <ServersPage custom={page === 'custom'}/>}{(page === 'modpacks' || page === 'mods') && <Catalog type={page === 'modpacks' ? 'modpack' : 'mod'}/>} {page === 'project' && project && <ProjectDetail project={project}/>} {page === 'server' && server && <ServerPage server={data.servers.find(s => s.id === server.id) || server}/>} {page === 'downloads' && <DownloadsPage/>}{page === 'backups' && <BackupsPage/>}{page === 'settings' && <SettingsPage/>}</div>
+      <div className="page-content" key={page}>{page === 'home' && <HomePage/>}{(page === 'servers' || page === 'custom') && <ServersPage custom={page === 'custom'}/>}{(page === 'modpacks' || page === 'mods') && <Catalog key={packMod ? `${packMod.provider}:${packMod.id}` : page} type={page === 'modpacks' ? 'modpack' : 'mod'} initialMod={page === 'modpacks' ? packMod : undefined}/>} {page === 'project' && project && <ProjectDetail key={`${project.provider}:${project.id}`} project={project}/>} {page === 'server' && server && <ServerPage server={data.servers.find(s => s.id === server.id) || server}/>} {page === 'downloads' && <DownloadsPage/>}{page === 'backups' && <BackupsPage/>}{page === 'settings' && <SettingsPage/>}</div>
     </main>
   </div>
   {create && <CreateDialog project={create.project} version={create.version} onClose={() => setCreate(undefined)}/>}

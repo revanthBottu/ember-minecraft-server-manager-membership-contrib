@@ -148,7 +148,10 @@ export class AppService {
       concurrency: store.settings(root).downloadConcurrency,
     });
     this.java = new JavaManager({ root, downloads: this.downloads });
-    this.catalog = new Catalog({ getCurseforgeKey: () => desktop.getKey() });
+    this.catalog = new Catalog({
+      getCurseforgeKey: () => desktop.getKey(), indexRoot: root, wasmPath: store.wasmPath,
+      onIndexPublished: () => emit({ type: 'catalogIndex' }),
+    });
     this.runtime = new ProcessManager({
       emit,
       onStatus: (id, status, error) => {
@@ -1594,6 +1597,9 @@ export class AppService {
       case "catalog.search":
         result = await this.catalog.search(p);
         break;
+      case "catalog.indexPacks":
+        result = await this.catalog.indexPacks(p);
+        break;
       case "catalog.project":
         result = await this.catalog.project(p.provider, p.id);
         break;
@@ -2020,6 +2026,7 @@ export class AppService {
       this.playit.shutdown(),
       this.automation.shutdown(),
       this.downloads.shutdown(),
+      this.catalog.shutdown(),
       this.runtime.shutdown(),
       stopJavaHelpers(),
     ]);

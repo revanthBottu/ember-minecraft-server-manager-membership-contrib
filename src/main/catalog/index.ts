@@ -1,6 +1,8 @@
 import type { CatalogService } from '../contracts';
-import type { CatalogDependency, CatalogProject, CatalogVersion, Provider, SearchQuery, SearchResult } from '../../shared/types';
+import type { CatalogDependency, CatalogProject, CatalogVersion, PackIndexScope, Provider, SearchQuery, SearchResult } from '../../shared/types';
 import { requestJson, safeImage } from './http';
+import { PackIndexer, type IndexedPack } from './pack-index';
+import { inspectPackArchive } from './pack-contents';
 
 const MR = 'https://api.modrinth.com/v2';
 const CF = 'https://api.curseforge.com/v1';
@@ -10,7 +12,7 @@ interface MRProject {
   id?: string; project_id?: string; slug: string; title: string; description: string; author?: string; team?: string;
   icon_url?: string; featured_gallery?: string; gallery?: (string | { url: string; featured?: boolean })[]; downloads: number;
   follows?: number; followers?: number; categories?: string[]; display_categories?: string[]; versions?: string[];
-  game_versions?: string[]; loaders?: string[]; date_modified?: string; updated?: string; server_side?: string;
+  game_versions?: string[]; loaders?: string[]; date_modified?: string; updated?: string; date_created?: string; published?: string; server_side?: string;
   environment?: string; body?: string; project_type?: string;
 }
 interface MRVersion {
@@ -27,7 +29,7 @@ interface CFFile {
 interface CFProject {
   id: number; slug: string; name: string; summary: string; authors?: { name: string }[]; logo?: { url: string; thumbnailUrl: string };
   screenshots?: { url: string; thumbnailUrl: string }[]; downloadCount: number; categories?: { id: number; name: string; slug: string }[];
-  latestFilesIndexes?: { gameVersion: string; modLoader?: number }[]; dateModified: string; links?: { websiteUrl: string }; classId: number;
+  latestFilesIndexes?: { gameVersion: string; modLoader?: number }[]; dateModified: string; dateCreated?: string; links?: { websiteUrl: string }; classId: number;
 }
 
 function serverSide(project: MRProject): CatalogProject['serverSide'] {
@@ -48,7 +50,7 @@ export function mapModrinthProject(project: MRProject, type?: SearchQuery['type'
   return { id, provider: 'modrinth', slug: project.slug, title: project.title, description: project.description ?? '', author: project.author ?? 'Modrinth community',
     iconUrl: safeImage(project.icon_url), coverUrl: safeImage(project.featured_gallery) ?? (typeof featured === 'object' ? safeImage(featured.url) : screenshots[0]), screenshots,
     downloads: project.downloads ?? 0, follows: project.follows ?? project.followers, categories, gameVersions: project.game_versions ?? (project.project_id ? project.versions ?? [] : []),
-    loaders: project.loaders ?? categories.filter(c => LOADERS.includes(c)), updatedAt: project.updated ?? project.date_modified,
+    loaders: project.loaders ?? categories.filter(c => LOADERS.includes(c)), updatedAt: project.updated ?? project.date_modified, createdAt: project.date_created ?? project.published,
     serverSide: serverSide(project), body: project.body, websiteUrl: `https://modrinth.com/${kind === 'modpack' ? 'modpack' : 'mod'}/${encodeURIComponent(project.slug || id)}`, projectType: kind };
 }
 
@@ -66,9 +68,9 @@ export function mapCurseForgeProject(project: CFProject): CatalogProject {
   const type = project.classId === 4471 ? 'modpack' : project.classId === 5 ? 'plugin' : 'mod';
   return { id: String(project.id), provider: 'curseforge', slug: project.slug, title: project.name, description: project.summary ?? '', author: (project.authors ?? []).map(a => a.name).join(', ') || 'CurseForge community',
     iconUrl: safeImage(project.logo?.thumbnailUrl ?? project.logo?.url), coverUrl: screenshots[0], screenshots, downloads: project.downloadCount ?? 0,
-    categories: (project.categories ?? []).map(c => c.name), gameVersions: [...new Set((project.latestFilesIndexes ?? []).map(f => f.gameVersion))],
+    categories: (project.categories ?? []).map(c => c.name), categorySlugs: (project.categories ?? []).flatMap(c => [c.slug, String(c.id)]), gameVersions: [...new Set((project.latestFilesIndexes ?? []).map(f => f.gameVersion))],
     loaders: [...new Set((project.latestFilesIndexes ?? []).map(f => Object.keys(CF_LOADERS).find(k => CF_LOADERS[k] === f.modLoader)).filter((v): v is string => !!v))],
-    updatedAt: project.dateModified, serverSide: 'unknown', websiteUrl: safeImage(project.links?.websiteUrl) ?? `https://www.curseforge.com/minecraft/${type === 'modpack' ? 'modpacks' : type === 'plugin' ? 'bukkit-plugins' : 'mc-mods'}/${encodeURIComponent(project.slug)}`, projectType: type };
+    updatedAt: project.dateModified, createdAt: project.dateCreated, serverSide: 'unknown', websiteUrl: safeImage(project.links?.websiteUrl) ?? `https://www.curseforge.com/minecraft/${type === 'modpack' ? 'modpacks' : type === 'plugin' ? 'bukkit-plugins' : 'mc-mods'}/${encodeURIComponent(project.slug)}`, projectType: type };
 }
 
 export function mapCurseForgeVersion(file: CFFile): CatalogVersion {
@@ -85,9 +87,34 @@ export function mapCurseForgeVersion(file: CFFile): CatalogVersion {
 }
 
 export class Catalog implements CatalogService {
-  constructor(private readonly options: { getCurseforgeKey: () => string | undefined }) {}
+  private readonly packIndexer?: PackIndexer;
+  constructor(private readonly options: { getCurseforgeKey: () => string | undefined; indexRoot?: string; wasmPath?: string; onIndexPublished?(): void }) {
+    if (options.indexRoot) this.packIndexer = new PackIndexer({
+      root: options.indexRoot, wasmPath: options.wasmPath,
+      findPacks: (scope, offset, limit, signal, sort) => this.searchProvider({ ...scope, type: 'modpack', sort, offset, limit }, signal),
+      inspect: (project, signal) => this.inspectPack(project, signal),
+      onPublish: options.onIndexPublished,
+    });
+  }
   private cfHeaders(): Record<string, string> { const key = this.options.getCurseforgeKey()?.trim(); if (!key) throw new Error('Connect CurseForge in Settings using an authorized API key. Modrinth works without a key.'); return { 'x-api-key': key }; }
   async search(query: SearchQuery): Promise<SearchResult> {
+    if (query.modFilter) {
+      if (query.type !== 'modpack') throw new Error('Mod membership filters apply to modpacks.');
+      if (!this.packIndexer) throw new Error('The modpack index is unavailable.');
+      return this.packIndexer.search({ ...query, modFilter: query.modFilter });
+    }
+    return this.searchProvider(query);
+  }
+  async indexPacks(input: PackIndexScope & { advance?: boolean }) {
+    if (!this.packIndexer) throw new Error('The modpack index is unavailable.');
+    if (input.provider === 'curseforge') this.cfHeaders();
+    return this.packIndexer.refresh(input, input.advance);
+  }
+  startIndexUpdates() {
+    this.packIndexer?.start(() => this.options.getCurseforgeKey()?.trim() ? ['modrinth', 'curseforge'] : ['modrinth']);
+  }
+  async shutdown() { await this.packIndexer?.shutdown(); }
+  private async searchProvider(query: SearchQuery, signal?: AbortSignal): Promise<SearchResult> {
     const limit = Math.max(1, Math.min(50, query.limit ?? 20)); const offset = Math.max(0, query.offset ?? 0);
     if (query.provider === 'modrinth') {
       const facets: string[][] = [[`project_type:${query.type === 'modpack' ? 'modpack' : 'mod'}`]];
@@ -97,7 +124,7 @@ export class Catalog implements CatalogService {
       if (query.category) facets.push([`categories:${query.category}`]);
       const index = { relevance: 'relevance', downloads: 'downloads', updated: 'updated', newest: 'newest' }[query.sort ?? 'downloads'];
       const params = new URLSearchParams({ query: query.query, facets: JSON.stringify(facets), index, offset: String(offset), limit: String(limit) });
-      const data = await requestJson<{ hits: MRProject[]; total_hits: number }>(`${MR}/search?${params}`);
+      const data = await requestJson<{ hits: MRProject[]; total_hits: number }>(`${MR}/search?${params}`, {}, 60_000, { signal });
       if (!Array.isArray(data.hits)) throw new Error('Invalid Modrinth search response.');
       return { projects: data.hits.map(p => mapModrinthProject(p, query.type)), total: data.total_hits, offset };
     }
@@ -107,14 +134,41 @@ export class Catalog implements CatalogService {
     if (query.category) {
       if (/^\d+$/.test(query.category)) params.set('categoryId', query.category);
       else {
-        const categories = await requestJson<{ data: { id: number; slug: string; name: string }[] }>(`${CF}/categories?gameId=432`, this.cfHeaders(), 3_600_000);
+        const categories = await requestJson<{ data: { id: number; slug: string; name: string }[] }>(`${CF}/categories?gameId=432`, this.cfHeaders(), 3_600_000, { signal });
         const category = categories.data.find(c => c.slug === query.category || c.name.toLowerCase() === query.category!.toLowerCase());
         if (category) params.set('categoryId', String(category.id));
       }
     }
-    const data = await requestJson<{ data: CFProject[]; pagination: { totalCount: number } }>(`${CF}/mods/search?${params}`, this.cfHeaders());
+    const data = await requestJson<{ data: CFProject[]; pagination: { totalCount: number } }>(`${CF}/mods/search?${params}`, this.cfHeaders(), 60_000, { signal });
     if (!Array.isArray(data.data)) throw new Error('Invalid CurseForge search response.');
     return { projects: data.data.map(mapCurseForgeProject), total: data.pagination?.totalCount ?? data.data.length, offset };
+  }
+  private async inspectPack(project: CatalogProject, signal: AbortSignal): Promise<IndexedPack> {
+    const { provider, id } = project;
+    let candidates: CatalogVersion[];
+    let declaredMembers: (release: CatalogVersion) => string[];
+    if (provider === 'modrinth') {
+      candidates = await this.versions(provider, id, undefined, undefined, signal);
+      declaredMembers = release => release.dependencies.flatMap(dep => dep.type === 'embedded' && dep.projectId ? [dep.projectId] : []);
+    } else {
+      this.numeric(id);
+      const raw = await requestJson<{ data: CFFile[] }>(`${CF}/mods/${id}/files?pageSize=50&index=0`, this.cfHeaders(), 60_000, { signal, fresh: true });
+      const files = raw.data.filter(file => !file.isServerPack && String(file.modId) === id && /\.zip$/i.test(file.fileName));
+      candidates = files.map(mapCurseForgeVersion);
+      declaredMembers = release => (files.find(file => String(file.id) === release.id)?.dependencies || []).flatMap(dep => dep.relationType === 6 ? [String(dep.modId)] : []);
+    }
+    candidates = candidates.filter(version => version.projectId === id).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt) || a.id.localeCompare(b.id));
+    const release = candidates.find(version => version.releaseType === 'release') || candidates[0];
+    if (!release) return { project, modIds: [], complete: false };
+    const extension = provider === 'modrinth' ? /\.mrpack$/i : /\.zip$/i;
+    const archives = release.files.filter(file => extension.test(file.name));
+    const archive = archives.find(file => file.primary) || archives[0];
+    if (archive?.url) {
+      try { return { project, release, ...await inspectPackArchive(archive, provider, signal) }; }
+      catch { signal.throwIfAborted(); }
+    }
+    // Declared inclusions can prove presence even when the provider restricts the archive.
+    return { project, release, modIds: declaredMembers(release).filter(id => /^[a-zA-Z0-9]{1,64}$/.test(id)), complete: false };
   }
   async project(provider: Provider, id: string): Promise<CatalogProject> {
     if (provider === 'modrinth') {
@@ -129,10 +183,10 @@ export class Catalog implements CatalogService {
     const [raw, description] = await Promise.all([requestJson<{ data: CFProject }>(`${CF}/mods/${id}`, this.cfHeaders()), requestJson<{ data: string }>(`${CF}/mods/${id}/description`, this.cfHeaders())]);
     const project = mapCurseForgeProject(raw.data); project.body = description.data; return project;
   }
-  async versions(provider: Provider, id: string, minecraftVersion?: string, loader?: string): Promise<CatalogVersion[]> {
+  async versions(provider: Provider, id: string, minecraftVersion?: string, loader?: string, signal?: AbortSignal): Promise<CatalogVersion[]> {
     if (provider === 'modrinth') {
       const params = new URLSearchParams(); if (minecraftVersion) params.set('game_versions', JSON.stringify([minecraftVersion])); if (loader) params.set('loaders', JSON.stringify([loader]));
-      const raw = await requestJson<MRVersion[]>(`${MR}/project/${encodeURIComponent(id)}/version?${params}`);
+      const raw = await requestJson<MRVersion[]>(`${MR}/project/${encodeURIComponent(id)}/version?${params}`, {}, 60_000, { signal, fresh: !!signal });
       if (!Array.isArray(raw)) throw new Error('Invalid Modrinth version response.');
       return raw.map(mapModrinthVersion);
     }

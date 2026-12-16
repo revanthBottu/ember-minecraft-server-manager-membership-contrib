@@ -118,6 +118,15 @@ export const commandSchemas: Record<CommandName, z.ZodType> = {
     sort: z.enum(["relevance", "downloads", "updated", "newest"]).optional(),
     offset: z.number().int().min(0).max(10000).optional(),
     limit: z.number().int().min(1).max(50).optional(),
+    modFilter: z.strictObject({ modId: z.string().regex(/^[a-zA-Z0-9]{1,64}$/), mode: z.enum(["include", "exclude"]) }).optional(),
+  }).refine(input => !input.modFilter || (input.type === "modpack" && (input.provider !== "curseforge" || /^\d{1,14}$/.test(input.modFilter.modId))), "Choose a mod from the same modpack catalog."),
+  "catalog.indexPacks": z.strictObject({
+    provider,
+    query: z.string().max(250),
+    minecraftVersion: version.optional(),
+    loader: version.optional(),
+    category: z.string().max(100).optional(),
+    advance: z.boolean().optional(),
   }),
   "catalog.project": z.object({ provider, id }),
   "catalog.versions": z.object({

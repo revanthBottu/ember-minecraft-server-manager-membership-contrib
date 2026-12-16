@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { Bootstrap, CatalogProject, CatalogVersion, ServerRecord, Provider } from '../shared/types';
+import type { Bootstrap, CatalogProject, CatalogVersion, ServerRecord } from '../shared/types';
 export type Page = 'home' | 'servers' | 'modpacks' | 'mods' | 'custom' | 'downloads' | 'backups' | 'settings' | 'server' | 'project';
 export interface AppContextValue {
   data: Bootstrap; page: Page; refresh(): Promise<void>; navigate(page: Page): void;
@@ -7,6 +7,7 @@ export interface AppContextValue {
   requestDelete(server: ServerRecord): void;
   create(project?: CatalogProject, version?: CatalogVersion): void;
   discoverMods(server?: ServerRecord): void; modTarget?: ServerRecord;
+  discoverModpacks(mod: CatalogProject): void;
   notify(message: string, error?: boolean): void;
   run<T>(fn: () => Promise<T>, success?: string): Promise<T | undefined>;
   confirm(title: string, message: string, destructive?: boolean): Promise<boolean>;

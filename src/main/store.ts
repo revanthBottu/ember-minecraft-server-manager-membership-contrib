@@ -21,6 +21,7 @@ export class Store {
   private constructor(
     private db: Database,
     private file: string,
+    readonly wasmPath?: string,
   ) {}
   static async open(root: string, wasmPath?: string) {
     mkdirSync(root, { recursive: true });
@@ -32,7 +33,7 @@ export class Store {
     db.run(
       "PRAGMA foreign_keys = ON; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,id)); PRAGMA user_version = 1;",
     );
-    const store = new Store(db, file);
+    const store = new Store(db, file, wasmPath);
     store.flush();
     return store;
   }

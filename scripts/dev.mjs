@@ -8,6 +8,6 @@ await build({entryPoints:['src/main/preload.ts'],bundle:true,platform:'node',for
 const server=await createServer(); await server.listen();
 const env={...process.env,EMBER_DEV_URL:'http://127.0.0.1:5173',EMBER_DATA_DIR:process.env.EMBER_DATA_DIR||path.resolve('.local/app-data')};
 delete env.ELECTRON_RUN_AS_NODE;
-const child=spawn(electron,['.'],{env,stdio:'inherit',windowsHide:true});
+const child=spawn(electron,['.'],{env,stdio:'inherit'});
 child.on('exit',async(code)=>{await server.close();process.exit(code||0)});
 process.on('SIGINT',()=>child.kill());

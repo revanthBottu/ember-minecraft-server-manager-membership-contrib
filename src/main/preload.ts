@@ -35,6 +35,7 @@ const allowed: CommandName[] = [
   "drive.disconnect",
   "drive.backupNow",
   "catalog.search",
+  "catalog.indexPacks",
   "catalog.project",
   "catalog.versions",
   "software.versions",

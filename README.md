@@ -32,6 +32,12 @@ Servers bind to `127.0.0.1` by default. LAN access requires deliberately changin
 - **Backups while playing:** local snapshots and Google Drive for desktop integration, automatic schedules, restore and retained-backup recovery.
 - **Desktop workspace:** dark/light themes, progress and diagnostics, persistent local data and encrypted catalog credentials.
 
+## Find modpacks by an included mod
+
+In **Discover Modpacks**, select **Filter by mod**, pick a mod from the current catalog, then choose **Includes** or **Excludes**. Ember searches the last saved index while refreshing it in the background. It checks the default client contents of one current release per pack, preferring a stable release. Select **Search more** below the results to queue another page for indexing. Exclusion requires verified contents, so packs with incomplete information are omitted from those results.
+
+On a mod's **About** tab, **Popular modpacks with this mod** shows up to three indexed matches, ordered by downloads.
+
 ## Share a Minecraft server without port forwarding
 
 1. Go to **Settings → playit.gg → Set up playit.gg**. Ember downloads and verifies the [official Windows agent](https://github.com/playit-cloud/playit-agent/releases/tag/v2.1.0). Sign in on playit.gg and approve Ember in your browser. You can also start setup from the server creation form.

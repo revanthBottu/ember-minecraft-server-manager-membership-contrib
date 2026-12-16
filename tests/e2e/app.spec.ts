@@ -28,6 +28,63 @@ async function syntheticJar(entries: Record<string,string>) {
   for (const [name,content] of Object.entries(entries)) zip.addBuffer(Buffer.from(content),name);
   zip.end(); return result;
 }
+
+test('filters modpacks by included or excluded mods and opens related packs from a mod page', async () => {
+  const root = path.resolve('.local/e2e', randomUUID());
+  await launch(root);
+  const manifest = { formatVersion: 1, game: 'minecraft', name: 'Fixture', versionId: 'one', dependencies: { minecraft: '1.21.1', 'fabric-loader': '0.17.0' }, files: [] };
+  const empty = await syntheticJar({ 'modrinth.index.json': JSON.stringify(manifest) });
+  const hash = 'b'.repeat(40);
+  const included = await syntheticJar({ 'modrinth.index.json': JSON.stringify({ ...manifest, files: [{ path: 'mods/sodium.jar', hashes: { sha1: hash, sha512: 'c'.repeat(128) }, downloads: ['https://cdn.modrinth.com/test/sodium.jar'], fileSize: 100 }] }) });
+  await desktop.evaluate((_electron, data) => {
+    const realFetch = globalThis.fetch;
+    const projects = [
+      { project_id: 'Popular', title: 'Popular Pack', slug: 'popular-pack', downloads: 1000 },
+      { project_id: 'Plain', title: 'Plain Pack', slug: 'plain-pack', downloads: 600 },
+      { project_id: 'Partial', title: 'Partial Pack', slug: 'partial-pack', downloads: 300 },
+    ].map(pack => ({ ...pack, project_type: 'modpack', description: 'Fixture pack', categories: ['fabric'], versions: ['1.21.1'], date_modified: '2026-01-01' }));
+    const mod = { project_id: 'SodiumFixture', id: 'SodiumFixture', title: 'Sodium Fixture', slug: 'sodium-fixture', description: 'Fixture mod', downloads: 100, project_type: 'mod' };
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname === 'cdn.modrinth.com' && url.pathname.startsWith('/fixture/')) {
+        const bytes = url.pathname.endsWith('Popular.mrpack') ? data.included : data.empty;
+        return new Response(new Uint8Array(Buffer.from(bytes, 'base64')));
+      }
+      if (url.hostname !== 'api.modrinth.com') return realFetch(input, init);
+      if (url.pathname === '/v2/search') {
+        const isPackSearch = (url.searchParams.get('facets') || '').includes('project_type:modpack');
+        const hits = isPackSearch ? projects.slice(Number(url.searchParams.get('offset') || 0)) : [mod];
+        return Response.json({ hits, total_hits: isPackSearch ? projects.length + 1 : 1 });
+      }
+      if (url.pathname === '/v2/version_files') return Response.json({ [data.hash]: { project_id: mod.id } });
+      if (url.pathname === `/v2/project/${mod.id}`) return Response.json(mod);
+      if (url.pathname.endsWith('/version')) {
+        const id = url.pathname.split('/').at(-2);
+        if (id === mod.id) return Response.json([]);
+        return Response.json([{ id: `${id}One`, project_id: id, name: 'Release', version_number: '1', game_versions: ['1.21.1'], loaders: ['fabric'], date_published: '2026-01-01', version_type: 'release', files: id === 'Partial' ? [] : [{ filename: 'pack.mrpack', primary: true, hashes: {}, url: `https://cdn.modrinth.com/fixture/${id}.mrpack` }] }]);
+      }
+      return Response.json({}, { status: 404 });
+    };
+  }, { hash, included: included.toString('base64'), empty: empty.toString('base64') });
+
+  await page.getByRole('button', { name: 'Explore modpacks', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Filter by mod', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Search for a mod' }).fill('Sodium Fixture');
+  await page.getByRole('button', { name: /Sodium Fixture/ }).click();
+  await page.getByRole('button', { name: 'Search more', exact: true }).click();
+  await expect(page.locator('.project-card h3')).toHaveText(['Popular Pack']);
+  await page.getByLabel('Mod membership filter').selectOption('exclude');
+  await expect(page.locator('.project-card h3')).toHaveText(['Plain Pack']);
+  await page.getByRole('button', { name: 'Discover Mods', exact: true }).click();
+  await page.getByRole('heading', { name: 'Sodium Fixture', exact: true }).click();
+  const related = page.locator('.related-modpacks');
+  await expect(related.getByRole('heading', { name: 'Popular modpacks with this mod' })).toBeVisible();
+  await expect(related.getByRole('button', { name: /Popular Pack/ })).toBeVisible();
+  await related.getByRole('button', { name: 'Find more modpacks' }).click();
+  await expect(page.getByLabel('Mod membership filter')).toHaveValue('include');
+  await expect(page.locator('.project-card h3')).toHaveText(['Popular Pack']);
+});
+
 test.afterEach(async () => {
   if (!desktop) return;
   const child = desktop.process();

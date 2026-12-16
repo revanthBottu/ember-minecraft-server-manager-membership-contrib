@@ -1,5 +1,13 @@
 ﻿# Test evidence
 
+## Modpack membership search on Windows x64, December 15, 2026
+
+- Contribution check on the final snapshot version passed the production build and **845 Vitest checks**, with the hosted clipboard check skipped. The final full Electron run passed all nine workflows with one retry for the existing playit.gg switch test. The playit.gg and Drive folder tests also passed in an isolated rerun after intermittent failures in the first full run.
+- The periodic snapshot refresh passed the production build, all **25 targeted Vitest checks**, and the Electron membership workflow. Timer tests verify recurring refresh and shutdown. A paused snapshot write and a simulated write failure both leave the previous results readable until publication succeeds.
+- The production build passed. Vitest finished with **844 passing tests** in 48 files and skipped the hosted-only clipboard check. Membership tests cover provider scope, release-specific facets, result ranking, restricted archives, progress across restarts and a failed index snapshot write.
+- The full Playwright run passed **8 of 9** workflows, including the new Includes, Excludes and related-modpack flow. The existing backup-deletion test hit a Windows `EPERM` renaming an isolated fixture directory during the suite. The test passed when run alone on both the original checkout and the updated build.
+- An isolated live Modrinth check indexed 12 popular packs and found nine Sodium inclusions. Three of the 12 packs had fully identified contents, and the page produced zero verified Sodium exclusions. SQLite's query plan used the `(provider, mod_id, pack_id)` primary key for the inclusion lookup. CurseForge was exercised with simulated official responses and manifests.
+
 ## 0.3.1 live backups on Windows x64, December 14, 2026
 
 - TypeScript, renderer build and Electron build passed. Local Vitest ran **839 passing tests** in 47 files and skipped the hosted-only clipboard check. All **8 Playwright Electron tests** passed, including display of the new local restore point after a Drive folder copy.
